@@ -1,0 +1,108 @@
+import type {
+  ContentGroup,
+  ContentItem,
+  LicenseOption,
+  MemberRecord,
+  OwnershipResult,
+  Person,
+  Session,
+} from "./types";
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      Accept: "application/json",
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...init?.headers,
+    },
+  });
+  const data = (await response.json().catch(() => ({}))) as { error?: string };
+  if (!response.ok) {
+    throw new ApiError(data.error || "Request failed.", response.status);
+  }
+  return data as T;
+}
+
+export const emptySession: Session = {
+  signed_in: false,
+  can_manage: false,
+  organization: "",
+  account: "",
+  full_name: "",
+  user_type: "",
+  role: "",
+};
+
+export function getSession(signal?: AbortSignal) {
+  return request<Session>("/api/session", { signal });
+}
+
+export function signIn(portalUrl: string, username: string, password: string) {
+  return request<Session>("/api/session", {
+    method: "POST",
+    body: JSON.stringify({ portal_url: portalUrl, username, password }),
+  });
+}
+
+export function signOut() {
+  return request<Session>("/api/session", { method: "DELETE" });
+}
+
+export function searchUser(username: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ username });
+  return request<{ query: string; person: Person | null; items: ContentItem[]; groups: ContentGroup[] }>(
+    `/api/users?${query}`,
+    { signal },
+  );
+}
+
+export function getMember(username: string, signal?: AbortSignal) {
+  return request<{
+    member: MemberRecord;
+    user_types: LicenseOption[];
+    roles: LicenseOption[];
+    item_count: number;
+    group_count: number;
+    admin_count: number;
+  }>(`/api/members/${encodeURIComponent(username)}`, { signal });
+}
+
+export function updateMember(username: string, userType: string, role: string) {
+  return request<{
+    member: MemberRecord;
+    user_types: LicenseOption[];
+    roles: LicenseOption[];
+    item_count: number;
+    group_count: number;
+    admin_count: number;
+  }>(
+    `/api/members/${encodeURIComponent(username)}`,
+    { method: "POST", body: JSON.stringify({ user_type: userType, role }) },
+  );
+}
+
+export function getCatalog(signal?: AbortSignal) {
+  return request<{ user_types: LicenseOption[]; roles: LicenseOption[] }>("/api/catalog", { signal });
+}
+
+export function getOwnership(kind: "items" | "groups", owner: string, target: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ owner, target });
+  return request<OwnershipResult>(`/api/${kind}?${query}`, { signal });
+}
+
+export function moveOwnership(kind: "items" | "groups", owner: string, target: string, ids: string[]) {
+  return request<OwnershipResult>(`/api/${kind}`, {
+    method: "POST",
+    body: JSON.stringify({ owner, target, ids }),
+  });
+}

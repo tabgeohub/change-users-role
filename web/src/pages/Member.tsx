@@ -1,0 +1,274 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useParams } from "react-router-dom";
+import { ApiError, getMember, updateMember } from "../api";
+import { buttonClass, inputClass } from "./Connection";
+import type { LicenseOption, MemberRecord } from "../types";
+
+export function MemberPage() {
+  const { username = "" } = useParams();
+  const [member, setMember] = useState<MemberRecord | null>(null);
+  const [userTypes, setUserTypes] = useState<LicenseOption[]>([]);
+  const [roles, setRoles] = useState<LicenseOption[]>([]);
+  const [userType, setUserType] = useState("");
+  const [role, setRole] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [itemCount, setItemCount] = useState(0);
+  const [groupCount, setGroupCount] = useState(0);
+  const [adminCount, setAdminCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    getMember(username, controller.signal)
+      .then((result) => {
+        setMember(result.member);
+        setUserTypes(result.user_types);
+        setRoles(result.roles);
+        setUserType(result.member.user_type_id);
+        setRole(result.member.role_id);
+        setItemCount(result.item_count || 0);
+        setGroupCount(result.group_count || 0);
+        setAdminCount(result.admin_count || 0);
+      })
+      .catch((exc) => {
+        if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load this member.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [username]);
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    setPending(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await updateMember(username, userType, role);
+      setMember(result.member);
+      setUserTypes(result.user_types);
+      setRoles(result.roles);
+      setUserType(result.member.user_type_id);
+      setRole(result.member.role_id);
+      setItemCount(result.item_count || 0);
+      setGroupCount(result.group_count || 0);
+      setAdminCount(result.admin_count || 0);
+      setNotice(`Updated ${result.member.full_name || result.member.username}.`);
+    } catch (exc) {
+      setError(exc instanceof ApiError ? exc.message : "Could not update this member.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const selectedType = userTypes.find((item) => item.id === userType);
+  const selectedRole = roles.find((item) => item.id === role);
+  const dirty = !!member && (userType !== member.user_type_id || role !== member.role_id);
+  const blockers = member && selectedType && selectedRole
+    ? changeBlockers({
+        typeId: userType,
+        roleId: role,
+        typeName: selectedType.name,
+        roleName: selectedRole.name,
+        remaining: selectedType.remaining,
+        cannotOwn: !!selectedType.cannot_own,
+        currentType: member.user_type_id,
+        currentRole: member.role_id,
+        itemCount,
+        groupCount,
+        privilegeCodes: selectedRole.privilege_codes || [],
+        adminCount,
+      })
+    : [];
+
+  if (loading) return <p className="text-slate-500">Loading member…</p>;
+  if (!member) return <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error || "Member not found."}</p>;
+
+  return (
+    <>
+      <p><Link className="text-[#0079c1]" to={`/users?username=${encodeURIComponent(member.username)}`}>Users</Link></p>
+      {notice && <p className="rounded-md bg-green-50 px-3 py-2 text-green-800">{notice}</p>}
+      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <h2 className="text-xl font-semibold">Licenses still available</h2>
+        <div className="mt-4 grid gap-6 md:grid-cols-2">
+          <div>
+            <h3 className="font-semibold">User types</h3>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {userTypes.map((item) => (
+                <div key={item.id} className={`min-w-36 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 ${item.remaining === 0 ? "opacity-60" : ""}`}>
+                  <strong className="block text-sm">{item.name}</strong>
+                  <span className="text-sm text-slate-500">{item.remaining == null ? "Available" : `${item.remaining} remaining`}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div>
+            <h3 className="font-semibold">Roles</h3>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {roles.map((item) => (
+                <div key={item.id} className="min-w-36 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                  <strong className="block text-sm">{item.name}</strong>
+                  <span className="text-sm text-slate-500">{item.assigned || 0} member{item.assigned === 1 ? "" : "s"}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <h2 className="text-xl font-semibold">{member.full_name || member.username}</h2>
+        <p className="mt-1 font-mono text-sm text-slate-500">{member.username}</p>
+        <p className="mt-2 text-slate-600">Now {member.user_type} · {member.role}</p>
+        <form onSubmit={onSubmit} className="mt-4 grid max-w-xl gap-3">
+          <label className="grid gap-1 text-sm font-semibold">
+            User type
+            <select value={userType} onChange={(event) => { setUserType(event.target.value); setError(""); }} className={inputClass}>
+              {userTypes.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}{item.remaining != null ? ` — ${item.remaining} remaining` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm font-semibold">
+            Role
+            <select value={role} onChange={(event) => { setRole(event.target.value); setError(""); }} className={inputClass}>
+              {roles.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name} — {item.assigned || 0} member{item.assigned === 1 ? "" : "s"}
+                </option>
+              ))}
+            </select>
+          </label>
+          {blockers.length > 0 && (
+            <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-900" role="alert">
+              <p className="font-semibold">This change is blocked</p>
+              <ul className="mt-1 list-disc pl-5">
+                {blockers.map((reason) => <li key={reason}>{reason}</li>)}
+              </ul>
+            </div>
+          )}
+          <button type="submit" disabled={pending || !dirty || blockers.length > 0} className={buttonClass}>
+            {pending ? "Updating…" : "Update member"}
+          </button>
+        </form>
+      </section>
+    </>
+  );
+}
+
+function changeBlockers(input: {
+  typeId: string;
+  roleId: string;
+  typeName: string;
+  roleName: string;
+  remaining: number | null;
+  cannotOwn: boolean;
+  currentType: string;
+  currentRole: string;
+  itemCount: number;
+  groupCount: number;
+  privilegeCodes: string[];
+  adminCount: number;
+}) {
+  const reasons: string[] = [];
+  const typeChanged = input.typeId !== input.currentType;
+  const roleChanged = input.roleId !== input.currentRole;
+  if (typeChanged && input.remaining === 0) {
+    reasons.push(`No ${input.typeName} licenses are left.`);
+  }
+  const typeBlocksOwnership = typeChanged && input.cannotOwn;
+  if (typeBlocksOwnership) {
+    if (input.itemCount) {
+      const noun = input.itemCount === 1 ? "item" : "items";
+      reasons.push(`This member owns ${input.itemCount} ${noun}. Move them before changing the user type to ${input.typeName}.`);
+    }
+    if (input.groupCount) {
+      const noun = input.groupCount === 1 ? "group" : "groups";
+      reasons.push(`This member owns ${input.groupCount} ${noun}. Move them before changing the user type to ${input.typeName}.`);
+    }
+  }
+  if (roleChanged && !typeBlocksOwnership) {
+    if (input.itemCount && roleCannotOwnItems(input.roleId, input.privilegeCodes)) {
+      const noun = input.itemCount === 1 ? "item" : "items";
+      reasons.push(`This member owns ${input.itemCount} ${noun}. Move them before changing the role to ${input.roleName}.`);
+    }
+    if (input.groupCount && roleCannotOwnGroups(input.roleId, input.privilegeCodes)) {
+      const noun = input.groupCount === 1 ? "group" : "groups";
+      reasons.push(`This member owns ${input.groupCount} ${noun}. Move them before changing the role to ${input.roleName}.`);
+    }
+  }
+  if (input.currentRole === "org_admin" && input.roleId !== "org_admin" && input.adminCount <= 1) {
+    reasons.push("This is the only administrator. Assign another administrator before changing this role.");
+  }
+  if (typeChanged || roleChanged) {
+    const conflicts = roleConflicts(input.typeId, input.roleId, input.privilegeCodes);
+    if (conflicts.length) {
+      const detail = conflicts.length === 1
+        ? conflicts[0]
+        : conflicts.length === 2
+          ? `${conflicts[0]} and ${conflicts[1]}`
+          : `${conflicts.slice(0, -1).join(", ")}, and ${conflicts[conflicts.length - 1]}`;
+      reasons.push(`The ${input.roleName} role ${detail}, which a ${input.typeName} cannot do.`);
+    }
+  }
+  return reasons;
+}
+
+const VIEW_ONLY_ROLES = ["iaaaaaaaaaaaaaaa", "ibbbbbbbbbbbbbbb"];
+
+function roleCannotOwnItems(roleId: string, privilegeCodes: string[]) {
+  if (privilegeCodes.length) return !privilegeCodes.includes("portal:user:createItem");
+  return VIEW_ONLY_ROLES.includes(roleId.toLowerCase());
+}
+
+function roleCannotOwnGroups(roleId: string, privilegeCodes: string[]) {
+  if (privilegeCodes.length) return !privilegeCodes.includes("portal:user:createGroup");
+  return VIEW_ONLY_ROLES.includes(roleId.toLowerCase());
+}
+
+function roleConflicts(typeId: string, roleId: string, privilegeCodes: string[]) {
+  const kind = typeKind(typeId);
+  if (!kind) return [];
+  const roleKey = roleId.toLowerCase();
+  if (!privilegeCodes.length) {
+    if (["org_admin", "org_publisher", "org_user"].includes(roleKey) && ["viewer", "contributor", "mobile", "storyteller", "insights", "indoors"].includes(kind)) {
+      return ["includes organization or publishing privileges"];
+    }
+    if (roleKey === "ibbbbbbbbbbbbbbb" && kind === "viewer") return ["can edit data"];
+    return [];
+  }
+  const reasons: string[] = [];
+  if (privilegeCodes.some((code) => code.startsWith("portal:admin:"))) reasons.push("includes organization administration");
+  if (privilegeCodes.some((code) => code.startsWith("portal:publisher:"))) reasons.push("can publish layers");
+  if (["viewer", "contributor", "mobile"].includes(kind) && privilegeCodes.some((code) => code.startsWith("portal:user:create"))) {
+    reasons.push("can create items or groups");
+  }
+  if (["viewer", "contributor", "mobile"].includes(kind) && privilegeCodes.some((code) => code.startsWith("portal:user:share"))) {
+    reasons.push("can share content");
+  }
+  if (kind === "viewer" && privilegeCodes.some((code) => code.startsWith("features:"))) {
+    reasons.push("can edit data");
+  }
+  if (["storyteller", "insights", "indoors"].includes(kind) && privilegeCodes.some((code) => code.startsWith("portal:user:createGroup"))) {
+    reasons.push("can create groups");
+  }
+  return reasons;
+}
+
+function typeKind(typeId: string) {
+  const key = typeId.toLowerCase();
+  if (key === "viewerut" || key === "basicut" || key === "liteut") return "viewer";
+  if (key === "editorut" || key === "standardut") return "contributor";
+  if (key === "fieldworkerut") return "mobile";
+  if (key === "storytellerut") return "storyteller";
+  if (key === "insightsanalystut") return "insights";
+  if (key === "indoorsuserut") return "indoors";
+  return null;
+}

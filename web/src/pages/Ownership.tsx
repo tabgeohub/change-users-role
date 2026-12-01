@@ -1,0 +1,152 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
+import { ApiError, getOwnership, moveOwnership } from "../api";
+import { buttonClass, inputClass } from "./Connection";
+import type { ContentItem, OwnershipResult } from "../types";
+
+export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
+  const noun = kind === "items" ? "item" : "group";
+  const [params, setParams] = useSearchParams();
+  const owner = params.get("owner") ?? "";
+  const target = params.get("target") ?? "";
+  const [oldUser, setOldUser] = useState(owner);
+  const [newUser, setNewUser] = useState(target);
+  const [result, setResult] = useState<OwnershipResult | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    setOldUser(owner);
+    setNewUser(target);
+    setSelected([]);
+    setNotice("");
+    setError("");
+    if (!owner || !target) {
+      setResult(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    getOwnership(kind, owner, target, controller.signal)
+      .then(setResult)
+      .catch((exc) => {
+        if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load ownership.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [kind, owner, target]);
+
+  function onSearch(event: FormEvent) {
+    event.preventDefault();
+    setParams({ owner: oldUser.trim(), target: newUser.trim() });
+  }
+
+  function toggle(id: string) {
+    setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  }
+
+  async function onMove(event: FormEvent) {
+    event.preventDefault();
+    setPending(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await moveOwnership(kind, owner, target, selected);
+      setResult(next);
+      setSelected([]);
+      if (next.ok) setNotice(next.message || "Moved.");
+      else setError(next.message || "Could not move the selection.");
+    } catch (exc) {
+      setError(exc instanceof ApiError ? exc.message : "Could not move the selection.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const records = result?.records ?? [];
+  const allSelected = records.length > 0 && selected.length === records.length;
+
+  return (
+    <>
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <h2 className="text-xl font-semibold">Change {noun}s ownership</h2>
+        <p className="mt-2 text-slate-500">Enter the username that owns the {noun}s and the username that should receive them.</p>
+        <form onSubmit={onSearch} className="mt-4 flex flex-wrap items-end gap-3">
+          <label className="grid min-w-52 flex-1 gap-1 text-sm font-semibold">
+            Old user
+            <input required value={oldUser} placeholder="username" onChange={(event) => setOldUser(event.target.value)} className={inputClass} />
+          </label>
+          <label className="grid min-w-52 flex-1 gap-1 text-sm font-semibold">
+            New user
+            <input required value={newUser} placeholder="username" onChange={(event) => setNewUser(event.target.value)} className={inputClass} />
+          </label>
+          <button type="submit" className={buttonClass}>Show {noun}s</button>
+        </form>
+      </section>
+      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {notice && <p className="rounded-md bg-green-50 px-3 py-2 text-green-800">{notice}</p>}
+      {loading && <p className="text-slate-500">Loading {noun}s…</p>}
+      {!loading && result && !result.owner && result.owner_query && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No member named {result.owner_query}.</p>}
+      {!loading && result && !result.target && result.target_query && !result.same_user && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No member named {result.target_query}.</p>}
+      {!loading && result?.same_user && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">The new user must be different from the old user.</p>}
+      {!loading && result?.owner && result.target && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <h2 className="text-xl font-semibold">{result.owner.full_name || result.owner.username}</h2>
+          <p className="mt-2 text-slate-600">
+            Move {noun}s from <span className="font-mono">{result.owner.username}</span> to {result.target.full_name || result.target.username} (<span className="font-mono">{result.target.username}</span>).
+          </p>
+          <p className="mt-1 text-slate-500">{records.length} {noun}{records.length === 1 ? "" : "s"}</p>
+          {records.length ? (
+            <form onSubmit={onMove} className="mt-3">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-slate-500">
+                    <tr>
+                      <th className="w-10 py-2">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all"
+                          checked={allSelected}
+                          onChange={() => setSelected(allSelected ? [] : records.map((record) => record.id))}
+                        />
+                      </th>
+                      <th>Title</th>
+                      {kind === "items" && <><th>Type</th><th>Folder</th></>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {records.map((record) => (
+                      <tr key={record.id} className="border-t border-slate-100">
+                        <td className="py-2">
+                          <input type="checkbox" aria-label={record.title} checked={selected.includes(record.id)} onChange={() => toggle(record.id)} />
+                        </td>
+                        <td className="pr-3">{record.title}</td>
+                        {kind === "items" && (
+                          <>
+                            <td className="pr-3">{(record as ContentItem).type || "—"}</td>
+                            <td>{(record as ContentItem).folder || "Root"}</td>
+                          </>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <button type="submit" disabled={pending || selected.length === 0} className={`${buttonClass} mt-4`}>
+                {pending ? "Moving…" : `Move selected ${noun}s`}
+              </button>
+            </form>
+          ) : (
+            <p className="mt-3 text-slate-500">This member has no {noun}s to move.</p>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
