@@ -58,12 +58,19 @@ export function signOut() {
   return request<Session>("/api/session", { method: "DELETE" });
 }
 
-export function searchUser(username: string, signal?: AbortSignal) {
-  const query = new URLSearchParams({ username });
-  return request<{ query: string; person: Person | null; items: ContentItem[]; groups: ContentGroup[] }>(
-    `/api/users?${query}`,
-    { signal },
-  );
+export function searchUser(text: string, signal?: AbortSignal, options?: { username?: string; details?: boolean }) {
+  const query = new URLSearchParams();
+  if (text) query.set("q", text);
+  if (options?.username) query.set("username", options.username);
+  if (options?.details) query.set("details", "1");
+  return request<{
+    query: string;
+    people: Person[];
+    person: Person | null;
+    items: ContentItem[];
+    groups: ContentGroup[];
+    truncated: boolean;
+  }>(`/api/users?${query}`, { signal });
 }
 
 export function getMember(username: string, signal?: AbortSignal) {

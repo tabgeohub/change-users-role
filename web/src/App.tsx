@@ -6,7 +6,7 @@ import { CatalogPage } from "./pages/Catalog";
 import { ConnectionPage } from "./pages/Connection";
 import { MemberPage } from "./pages/Member";
 import { OwnershipPage } from "./pages/Ownership";
-import { UsersPage } from "./pages/Users";
+import { ManyUsersPage, UsersPage } from "./pages/Users";
 
 type SessionApi = {
   session: Session;
@@ -32,7 +32,7 @@ function Shell() {
   const { session, setSession } = useSession();
   const navigate = useNavigate();
   const link = ({ isActive }: { isActive: boolean }) =>
-    `px-3 py-3 text-sm font-semibold ${isActive ? "border-b-2 border-[#0079c1] text-[#0079c1]" : "text-slate-500"}`;
+    `block rounded-md px-3 py-2 text-sm font-semibold whitespace-nowrap ${isActive ? "bg-sky-50 text-[#0079c1]" : "text-slate-600 hover:bg-slate-50"}`;
 
   async function onSignOut() {
     setSession(await signOut().catch(() => emptySession));
@@ -42,7 +42,7 @@ function Shell() {
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       <header className="bg-[#0079c1] text-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-5 py-5">
+        <div className="flex items-center justify-between gap-4 px-5 py-5">
           <div>
             <p className="text-xs font-semibold tracking-[0.14em] text-white/80">ARCGIS</p>
             <h1 className="text-2xl font-semibold">{session.organization || "Dashboard"}</h1>
@@ -58,36 +58,43 @@ function Shell() {
           )}
         </div>
       </header>
-      <nav className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap px-2">
-          {(!session.signed_in || session.can_manage) && (
-            <NavLink to="/" end className={link}>
-              Connection
-            </NavLink>
-          )}
-          {session.signed_in && (
-            <NavLink to="/users" className={link}>
-              Users
-            </NavLink>
-          )}
-          {session.can_manage && (
-            <>
-              <NavLink to="/types" className={link}>
-                Roles and types description
+      <div className="flex min-h-[calc(100vh-5.5rem)] flex-col md:flex-row">
+        <aside className="w-full shrink-0 border-b border-slate-200 bg-white md:w-64 md:border-r md:border-b-0">
+          <nav className="flex gap-1 overflow-x-auto p-3 md:flex-col">
+            {(!session.signed_in || session.can_manage) && (
+              <NavLink to="/" end className={link}>
+                Connection
               </NavLink>
-              <NavLink to="/items" className={link}>
-                Change items ownership
-              </NavLink>
-              <NavLink to="/groups" className={link}>
-                Change groups ownership
-              </NavLink>
-            </>
-          )}
-        </div>
-      </nav>
-      <main className="mx-auto grid max-w-5xl gap-5 px-5 py-6">
-        <Outlet />
-      </main>
+            )}
+            {session.signed_in && (
+              <>
+                <NavLink to="/users" end className={link}>
+                  Find a user
+                </NavLink>
+                <NavLink to="/users/many" className={link}>
+                  Find users
+                </NavLink>
+              </>
+            )}
+            {session.can_manage && (
+              <>
+                <NavLink to="/types" className={link}>
+                  Roles and types description
+                </NavLink>
+                <NavLink to="/items" className={link}>
+                  Change items ownership
+                </NavLink>
+                <NavLink to="/groups" className={link}>
+                  Change groups ownership
+                </NavLink>
+              </>
+            )}
+          </nav>
+        </aside>
+        <main className="grid min-w-0 flex-1 content-start gap-5 px-5 py-6">
+          <Outlet />
+        </main>
+      </div>
     </div>
   );
 }
@@ -115,6 +122,7 @@ export function App() {
           <Route element={<Shell />}>
             <Route path="/" element={<ConnectionPage signIn={signIn} />} />
             <Route path="/users" element={<RequireAuth><UsersPage /></RequireAuth>} />
+            <Route path="/users/many" element={<RequireAuth><ManyUsersPage /></RequireAuth>} />
             <Route path="/users/:username" element={<RequireAuth manager><MemberPage /></RequireAuth>} />
             <Route path="/types" element={<RequireAuth manager><CatalogPage /></RequireAuth>} />
             <Route path="/items" element={<RequireAuth manager><OwnershipPage key="items" kind="items" /></RequireAuth>} />

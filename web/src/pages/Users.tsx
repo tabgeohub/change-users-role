@@ -5,38 +5,47 @@ import { useSession } from "../App";
 import { buttonClass, inputClass } from "./Connection";
 import type { ContentGroup, ContentItem, Person } from "../types";
 
+const searchHint = "Username, name, id, user type, or role";
+
 export function UsersPage() {
   const { session } = useSession();
   const [params, setParams] = useSearchParams();
+  const q = params.get("q") ?? "";
   const username = params.get("username") ?? "";
-  const [draft, setDraft] = useState(username);
+  const [draft, setDraft] = useState(q);
+  const [people, setPeople] = useState<Person[]>([]);
   const [person, setPerson] = useState<Person | null>(null);
   const [items, setItems] = useState<ContentItem[]>([]);
   const [groups, setGroups] = useState<ContentGroup[]>([]);
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [searched, setSearched] = useState(false);
 
   useEffect(() => {
-    setDraft(username);
-  }, [username]);
+    setDraft(q);
+  }, [q]);
 
   useEffect(() => {
-    if (!username) {
+    if (!q && !username) {
+      setPeople([]);
       setPerson(null);
       setItems([]);
       setGroups([]);
+      setTruncated(false);
       setSearched(false);
       return;
     }
     const controller = new AbortController();
     setLoading(true);
     setError("");
-    searchUser(username, controller.signal)
+    searchUser(q || username, controller.signal, { username: username || undefined, details: true })
       .then((result) => {
+        setPeople(result.people || []);
         setPerson(result.person);
-        setItems(result.items);
-        setGroups(result.groups);
+        setItems(result.items || []);
+        setGroups(result.groups || []);
+        setTruncated(!!result.truncated);
         setSearched(true);
       })
       .catch((exc) => {
@@ -47,34 +56,40 @@ export function UsersPage() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [username]);
+  }, [q, username]);
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
-    setParams(draft.trim() ? { username: draft.trim() } : {});
+    const text = draft.trim();
+    setParams(text ? { q: text } : {});
   }
+
+  const showChoices = searched && !username && people.length > 1;
 
   return (
     <>
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <h2 className="text-xl font-semibold">Find a user</h2>
-        <p className="mt-2 text-slate-500">Enter a username to see the items and groups that member owns.</p>
-        <form onSubmit={onSubmit} className="mt-4 flex flex-wrap items-end gap-3">
-          <label className="grid min-w-64 flex-1 gap-1 text-sm font-semibold">
-            Username
-            <input required value={draft} placeholder="username" onChange={(event) => setDraft(event.target.value)} className={inputClass} />
-          </label>
-          <button type="submit" className={buttonClass}>Search</button>
-        </form>
-      </section>
+      <SearchPanel title="Find a user" text="Search one member, then open the items and groups they own." draft={draft} onDraft={setDraft} onSubmit={onSubmit} />
       {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      {loading && <p className="text-slate-500">Looking up {username}…</p>}
-      {!loading && searched && !person && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No member named {username}.</p>}
-      {!loading && person && (
+      {loading && <p className="text-slate-500">Searching…</p>}
+      {!loading && searched && people.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No members match {q || username}.</p>}
+      {truncated && <p className="text-sm text-slate-500">Showing the first {people.length} matches. Refine the search to narrow the list.</p>}
+      {!loading && showChoices && (
+        <PeopleTable
+          people={people}
+          canManage={session.can_manage}
+          onChoose={(choice) => setParams({ q, username: choice.username })}
+        />
+      )}
+      {!loading && person && !showChoices && (
         <>
+          {people.length > 1 && (
+            <p>
+              <button type="button" className="text-[#0079c1]" onClick={() => setParams({ q })}>Back to {people.length} matches</button>
+            </p>
+          )}
           <section className="rounded-xl border border-slate-200 bg-white p-5">
             <h2 className="text-xl font-semibold">{person.full_name || person.username}</h2>
-            <p className="mt-1 font-mono text-sm text-slate-500">{person.username}</p>
+            <p className="mt-1 font-mono text-sm text-slate-500">{person.username}{person.id && person.id !== person.username ? ` · ${person.id}` : ""}</p>
             <p className="mt-3 flex flex-wrap gap-2">
               <span className="rounded-full bg-sky-100 px-2 py-1 text-sm text-sky-900">{person.user_type}</span>
               <span className="rounded-full bg-slate-100 px-2 py-1 text-sm">{person.role}</span>
@@ -116,6 +131,129 @@ export function UsersPage() {
         </>
       )}
     </>
+  );
+}
+
+export function ManyUsersPage() {
+  const { session } = useSession();
+  const [params, setParams] = useSearchParams();
+  const q = params.get("q") ?? "";
+  const [draft, setDraft] = useState(q);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [truncated, setTruncated] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [searched, setSearched] = useState(false);
+
+  useEffect(() => {
+    setDraft(q);
+  }, [q]);
+
+  useEffect(() => {
+    if (!q) {
+      setPeople([]);
+      setTruncated(false);
+      setSearched(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    searchUser(q, controller.signal)
+      .then((result) => {
+        setPeople(result.people || []);
+        setTruncated(!!result.truncated);
+        setSearched(true);
+      })
+      .catch((exc) => {
+        if (controller.signal.aborted) return;
+        setError(exc instanceof ApiError ? exc.message : "Could not search.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [q]);
+
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    const text = draft.trim();
+    setParams(text ? { q: text } : {});
+  }
+
+  return (
+    <>
+      <SearchPanel title="Find users" text="Search returns every matching member, up to 200." draft={draft} onDraft={setDraft} onSubmit={onSubmit} />
+      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {loading && <p className="text-slate-500">Searching…</p>}
+      {!loading && searched && people.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No members match {q}.</p>}
+      {truncated && <p className="text-sm text-slate-500">Showing the first {people.length} matches. Refine the search to narrow the list.</p>}
+      {!loading && people.length > 0 && <PeopleTable people={people} canManage={session.can_manage} />}
+    </>
+  );
+}
+
+function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
+  title: string;
+  text: string;
+  draft: string;
+  onDraft: (value: string) => void;
+  onSubmit: (event: FormEvent) => void;
+}) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <h2 className="text-xl font-semibold">{title}</h2>
+      <p className="mt-2 text-slate-500">{text}</p>
+      <form onSubmit={onSubmit} className="mt-4 flex flex-wrap items-end gap-3">
+        <label className="grid min-w-64 flex-1 gap-1 text-sm font-semibold">
+          Search
+          <input required value={draft} placeholder={searchHint} onChange={(event) => onDraft(event.target.value)} className={inputClass} />
+        </label>
+        <button type="submit" className={buttonClass}>Search</button>
+      </form>
+    </section>
+  );
+}
+
+function PeopleTable({ people, canManage, onChoose }: { people: Person[]; canManage: boolean; onChoose?: (person: Person) => void }) {
+  return (
+    <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-5">
+      <h2 className="text-xl font-semibold">{people.length} member{people.length === 1 ? "" : "s"}</h2>
+      <table className="mt-3 w-full text-left text-sm">
+        <thead className="text-slate-500">
+          <tr>
+            <th className="py-2 pr-3">Name</th>
+            <th className="pr-3">Username</th>
+            <th className="pr-3">Id</th>
+            <th className="pr-3">Type</th>
+            <th className="pr-3">Role</th>
+            {canManage && <th />}
+          </tr>
+        </thead>
+        <tbody>
+          {people.map((person) => (
+            <tr key={person.username} className="border-t border-slate-100">
+              <td className="py-2 pr-3">
+                {onChoose ? (
+                  <button type="button" className="text-left text-[#0079c1]" onClick={() => onChoose(person)}>{person.full_name || person.username}</button>
+                ) : (
+                  person.full_name || person.username
+                )}
+              </td>
+              <td className="pr-3 font-mono">{person.username}</td>
+              <td className="pr-3 font-mono">{person.id || person.username}</td>
+              <td className="pr-3">{person.user_type}</td>
+              <td className="pr-3">{person.role}</td>
+              {canManage && (
+                <td className="py-2 text-right">
+                  <Link className="text-[#0079c1]" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   );
 }
 

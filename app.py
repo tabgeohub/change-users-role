@@ -814,10 +814,17 @@ def _ensure_option(options, selected_id, name):
 def member_brief(user):
     type_id = getattr(user, "userLicenseTypeId", None) or ""
     role_id = getattr(user, "roleId", None) or getattr(user, "role", None) or ""
+    try:
+        user_id = user.get("id") or user.username
+    except Exception:
+        user_id = user.username
     return {
+        "id": user_id,
         "username": user.username,
         "full_name": getattr(user, "fullName", None) or "",
+        "user_type_id": type_id,
         "user_type": FALLBACK_USER_TYPES.get(type_id, type_id or "—"),
+        "role_id": role_id,
         "role": BUILTIN_ROLES.get(role_id, role_id or "—"),
     }
 
@@ -831,6 +838,164 @@ def member_in_org(gis, user):
     if not user_org:
         return True
     return str(user_org) == str(org_id)
+
+
+_SEARCH_LIMIT = 200
+
+
+def _search_clause(text):
+    token = re.sub(r"\s+", " ", re.sub(r"[^\w.@+\- ]", " ", text, flags=re.UNICODE)).strip()
+    if not token:
+        return ""
+    quoted = '"' + token.replace('"', "") + '"'
+    parts = [
+        f"username:{quoted}",
+        f"fullname:{quoted}",
+        f"firstname:{quoted}",
+        f"lastname:{quoted}",
+    ]
+    if " " not in token:
+        parts.append(f"username:{token}*")
+        parts.append(f"fullname:{token}*")
+    return "(" + " OR ".join(parts) + ")"
+
+
+def _option_matches(item, text):
+    needle = text.lower()
+    name = (item.get("name") or "").lower()
+    item_id = str(item.get("id") or "").lower()
+    if needle == item_id or needle == name:
+        return True
+    return len(needle) >= 2 and (needle in name or item_id.startswith(needle))
+
+
+def _user_pages(gis, query, user_type=None, role=None):
+    org_id = ""
+    try:
+        org_id = str(gis.properties["id"] or "")
+    except Exception:
+        org_id = ""
+    if org_id:
+        query = f"{query} accountid:{org_id}".strip() if query else f"accountid:{org_id}"
+    start = 1
+    seen = set()
+    rows = []
+    truncated = False
+    while start > 0 and start not in seen and len(rows) < _SEARCH_LIMIT:
+        seen.add(start)
+        params = {
+            "f": "json",
+            "q": query,
+            "start": start,
+            "num": min(100, _SEARCH_LIMIT - len(rows)),
+            "sortField": "username",
+            "sortOrder": "asc",
+            "excludeSystemUsers": "true",
+        }
+        if user_type:
+            params["userLicenseType"] = user_type
+        if role:
+            params["role"] = role
+        page = gis._con.post("community/users", params)
+        if not isinstance(page, dict) or page.get("error"):
+            break
+        rows.extend(item for item in (page.get("results") or []) if isinstance(item, dict))
+        try:
+            start = int(page.get("nextStart", -1))
+        except (TypeError, ValueError):
+            break
+    if start > 0:
+        truncated = True
+    return rows, truncated
+
+
+def _person_from_dict(record, type_names, role_names):
+    username = str(record.get("username") or "").strip()
+    if not username:
+        return None
+    type_id = record.get("userLicenseTypeId") or ""
+    role_id = record.get("roleId") or record.get("role") or ""
+    return {
+        "id": record.get("id") or username,
+        "username": username,
+        "full_name": record.get("fullName") or record.get("fullname") or "",
+        "user_type_id": type_id,
+        "user_type": type_names.get(type_id) or FALLBACK_USER_TYPES.get(type_id, type_id or "—"),
+        "role_id": role_id,
+        "role": role_names.get(role_id) or BUILTIN_ROLES.get(role_id, role_id or "—"),
+    }
+
+
+def search_members(gis, text):
+    """Members whose username, id, name, user type, or role matches the text."""
+    text = (text or "").strip()
+    if not text:
+        return [], False
+    try:
+        user_types, roles = license_inventory(gis, detailed=False)
+    except Exception:
+        user_types, roles = [], []
+    type_names = {item["id"]: item["name"] for item in user_types}
+    type_names.update(FALLBACK_USER_TYPES)
+    role_names = {item["id"]: item["name"] for item in roles}
+    role_names.update(BUILTIN_ROLES)
+    found = {}
+    truncated = False
+
+    def add(record, type_id="", role_id=""):
+        if not isinstance(record, dict):
+            return
+        if type_id and not record.get("userLicenseTypeId"):
+            record = {**record, "userLicenseTypeId": type_id}
+        if role_id and not (record.get("roleId") or record.get("role")):
+            record = {**record, "roleId": role_id}
+        person = _person_from_dict(record, type_names, role_names)
+        if person:
+            found[person["username"].lower()] = person
+
+    exact = find_member(gis, text)
+    if exact:
+        found[exact["username"].lower()] = exact
+    clause = _search_clause(text)
+    if clause:
+        try:
+            rows, hit_limit = _user_pages(gis, clause)
+            truncated = truncated or hit_limit
+            for row in rows:
+                add(row)
+        except Exception:
+            app.logger.warning("Member text search failed for %s", text, exc_info=True)
+    for item in user_types:
+        if len(found) >= _SEARCH_LIMIT:
+            truncated = True
+            break
+        if not _option_matches(item, text):
+            continue
+        try:
+            rows, hit_limit = _user_pages(gis, "", user_type=item["id"])
+            truncated = truncated or hit_limit
+            for row in rows:
+                add(row, type_id=item["id"])
+        except Exception:
+            app.logger.warning("Member type search failed for %s", item["id"], exc_info=True)
+    for item in roles:
+        if len(found) >= _SEARCH_LIMIT:
+            truncated = True
+            break
+        if not _option_matches(item, text):
+            continue
+        try:
+            rows, hit_limit = _user_pages(gis, "", role=item["id"])
+            truncated = truncated or hit_limit
+            for row in rows:
+                add(row, role_id=item["id"])
+        except Exception:
+            app.logger.warning("Member role search failed for %s", item["id"], exc_info=True)
+    people = sorted(found.values(), key=lambda person: ((person["full_name"] or person["username"]).lower(), person["username"].lower()))
+    if len(people) > _SEARCH_LIMIT:
+        truncated = True
+        people = people[:_SEARCH_LIMIT]
+    return people, truncated
 
 
 def find_member(gis, username):
@@ -1233,11 +1398,31 @@ def api_users():
     gis, error = require_gis()
     if error is not None:
         return error
-    query = (request.args.get("username") or "").strip()
-    person = find_member(gis, query) if query else None
-    items = list_owned_items(gis, person["username"]) if person else []
-    groups = list_owned_groups(gis, person["username"]) if person else []
-    return jsonify({"query": query, "person": person, "items": items, "groups": groups})
+    query = (request.args.get("q") or "").strip()
+    username = (request.args.get("username") or "").strip()
+    text = query or username
+    include_details = request.args.get("details") == "1"
+    people, truncated = search_members(gis, text) if text else ([], False)
+    person = None
+    if username:
+        person = next((item for item in people if item["username"].lower() == username.lower()), None)
+        if person is None:
+            person = find_member(gis, username)
+    elif len(people) == 1:
+        person = people[0]
+    items = []
+    groups = []
+    if include_details and person:
+        items = list_owned_items(gis, person["username"])
+        groups = list_owned_groups(gis, person["username"])
+    return jsonify({
+        "query": text,
+        "people": people,
+        "person": person,
+        "items": items,
+        "groups": groups,
+        "truncated": truncated,
+    })
 
 
 @app.route("/api/members/<username>", methods=["GET", "POST"])

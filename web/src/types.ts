@@ -9,10 +9,13 @@ export type Session = {
 };
 
 export type Person = {
+  id?: string;
   username: string;
   full_name: string;
   user_type: string;
+  user_type_id?: string;
   role: string;
+  role_id?: string;
 };
 
 export type ContentItem = {
