@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ApiError, getMember, updateMember } from "../api";
+import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
 import { buttonClass, inputClass } from "./Connection";
 import type { LicenseOption, MemberRecord } from "../types";
 
@@ -18,6 +18,8 @@ export function MemberPage() {
   const [adminCount, setAdminCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
+  const [targetUser, setTargetUser] = useState("");
+  const [moving, setMoving] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,7 +71,7 @@ export function MemberPage() {
   const selectedType = userTypes.find((item) => item.id === userType);
   const selectedRole = roles.find((item) => item.id === role);
   const dirty = !!member && (userType !== member.user_type_id || role !== member.role_id);
-  const blockers = member && selectedType && selectedRole
+  const decision = member && selectedType && selectedRole
     ? changeBlockers({
         typeId: userType,
         roleId: role,
@@ -84,7 +86,31 @@ export function MemberPage() {
         privilegeCodes: selectedRole.privilege_codes || [],
         adminCount,
       })
-    : [];
+    : { reasons: [], reassign: [] as ("items" | "groups")[] };
+  const blockers = decision.reasons;
+  const reassign = decision.reassign;
+
+  async function onAssign() {
+    const target = targetUser.trim();
+    if (!target || reassign.length === 0) {
+      setError("Enter the username that should receive them.");
+      return;
+    }
+    setMoving(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await reassignMemberContent(username, target, reassign);
+      setItemCount(result.item_count);
+      setGroupCount(result.group_count);
+      if (result.ok) setNotice(result.message);
+      else setError(result.message || "Could not assign them.");
+    } catch (exc) {
+      setError(exc instanceof ApiError ? exc.message : "Could not assign them.");
+    } finally {
+      setMoving(false);
+    }
+  }
 
   if (loading) return <p className="text-slate-500">Loading member…</p>;
   if (!member) return <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error || "Member not found."}</p>;
@@ -152,6 +178,28 @@ export function MemberPage() {
               <ul className="mt-1 list-disc pl-5">
                 {blockers.map((reason) => <li key={reason}>{reason}</li>)}
               </ul>
+              {reassign.length > 0 && (
+                <div className="mt-3 grid gap-2">
+                  <label className="grid gap-1 font-semibold">
+                    New user
+                    <input
+                      value={targetUser}
+                      placeholder="username"
+                      onChange={(event) => setTargetUser(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void onAssign();
+                        }
+                      }}
+                      className={inputClass}
+                    />
+                  </label>
+                  <button type="button" disabled={moving || !targetUser.trim()} onClick={() => void onAssign()} className={buttonClass}>
+                    {moving ? "Assigning…" : assignLabel(reassign)}
+                  </button>
+                </div>
+              )}
             </div>
           )}
           <button type="submit" disabled={pending || !dirty || blockers.length > 0} className={buttonClass}>
@@ -161,6 +209,12 @@ export function MemberPage() {
       </section>
     </>
   );
+}
+
+function assignLabel(kinds: ("items" | "groups")[]) {
+  if (kinds.includes("items") && kinds.includes("groups")) return "Assign items and groups";
+  if (kinds.includes("items")) return "Assign items";
+  return "Assign groups";
 }
 
 function changeBlockers(input: {
@@ -178,6 +232,7 @@ function changeBlockers(input: {
   adminCount: number;
 }) {
   const reasons: string[] = [];
+  const reassign: ("items" | "groups")[] = [];
   const typeChanged = input.typeId !== input.currentType;
   const roleChanged = input.roleId !== input.currentRole;
   if (typeChanged && input.remaining === 0) {
@@ -188,20 +243,24 @@ function changeBlockers(input: {
     if (input.itemCount) {
       const noun = input.itemCount === 1 ? "item" : "items";
       reasons.push(`This member owns ${input.itemCount} ${noun}. Move them before changing the user type to ${input.typeName}.`);
+      reassign.push("items");
     }
     if (input.groupCount) {
       const noun = input.groupCount === 1 ? "group" : "groups";
       reasons.push(`This member owns ${input.groupCount} ${noun}. Move them before changing the user type to ${input.typeName}.`);
+      reassign.push("groups");
     }
   }
   if (roleChanged && !typeBlocksOwnership) {
     if (input.itemCount && roleCannotOwnItems(input.roleId, input.privilegeCodes)) {
       const noun = input.itemCount === 1 ? "item" : "items";
       reasons.push(`This member owns ${input.itemCount} ${noun}. Move them before changing the role to ${input.roleName}.`);
+      reassign.push("items");
     }
     if (input.groupCount && roleCannotOwnGroups(input.roleId, input.privilegeCodes)) {
       const noun = input.groupCount === 1 ? "group" : "groups";
       reasons.push(`This member owns ${input.groupCount} ${noun}. Move them before changing the role to ${input.roleName}.`);
+      reassign.push("groups");
     }
   }
   if (input.currentRole === "org_admin" && input.roleId !== "org_admin" && input.adminCount <= 1) {
@@ -218,7 +277,7 @@ function changeBlockers(input: {
       reasons.push(`The ${input.roleName} role ${detail}, which a ${input.typeName} cannot do.`);
     }
   }
-  return reasons;
+  return { reasons, reassign };
 }
 
 const VIEW_ONLY_ROLES = ["iaaaaaaaaaaaaaaa", "ibbbbbbbbbbbbbbb"];

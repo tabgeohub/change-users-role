@@ -1494,6 +1494,79 @@ def api_member(username):
     })
 
 
+@app.route("/api/members/<username>/reassign", methods=["POST"])
+def api_member_reassign(username):
+    """Move every item and group this member owns to another member."""
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    user = gis.users.get(username)
+    if user is None or not getattr(user, "username", None) or not member_in_org(gis, user):
+        return jsonify({"error": f"No member named {username}."}), 404
+    body = _body()
+    target_query = (body.get("target") or "").strip()
+    if not target_query:
+        return jsonify({"error": "Enter the username that should receive them."}), 400
+    target = find_member(gis, target_query)
+    if target is None:
+        return jsonify({"error": f"No member named {target_query}."}), 404
+    if target["username"].lower() == str(user.username).lower():
+        return jsonify({"error": "The new user must be different from this member."}), 400
+    requested = body.get("kinds") or ["items", "groups"]
+    if isinstance(requested, str):
+        requested = [requested]
+    kinds = [kind for kind in requested if kind in ("items", "groups")]
+    if not kinds:
+        return jsonify({"error": "Nothing to assign."}), 400
+
+    lines = []
+    failed = []
+    moved_any = False
+    if "items" in kinds:
+        owned = list_owned_items(gis, user.username)
+        if owned:
+            moved, item_failed = reassign_items(
+                gis,
+                [row["id"] for row in owned],
+                target["username"],
+                user.username,
+            )
+            if moved:
+                moved_any = True
+                noun = "item" if len(moved) == 1 else "items"
+                lines.append(f"Assigned {len(moved)} {noun} to {target['username']}.")
+            failed.extend(item_failed)
+    if "groups" in kinds:
+        owned = list_owned_groups(gis, user.username)
+        if owned:
+            moved, group_failed = reassign_groups(gis, [row["id"] for row in owned], target["username"])
+            if moved:
+                moved_any = True
+                noun = "group" if len(moved) == 1 else "groups"
+                lines.append(f"Assigned {len(moved)} {noun} to {target['username']}.")
+            failed.extend(group_failed)
+    _forget_owned(user.username)
+    _forget_owned(target["username"])
+    item_count = len(list_owned_items(gis, user.username))
+    group_count = len(list_owned_groups(gis, user.username))
+    if failed:
+        detail = "; ".join(failed)
+        if moved_any:
+            message = f"{' '.join(lines)} Could not assign {len(failed)}: {detail}"
+        else:
+            message = f"Could not assign them. {detail}"
+    elif moved_any:
+        message = " ".join(lines)
+    else:
+        message = "This member has nothing to assign."
+    return jsonify({
+        "ok": moved_any and not failed,
+        "message": message,
+        "item_count": item_count,
+        "group_count": group_count,
+    })
+
+
 @app.route("/api/catalog")
 def api_catalog():
     gis, error = require_manager()
