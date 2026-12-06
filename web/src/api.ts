@@ -69,6 +69,18 @@ export function signOut() {
   return request<Session>("/api/session", { method: "DELETE" });
 }
 
+export function searchAll(text: string, signal?: AbortSignal) {
+  const query = new URLSearchParams();
+  if (text) query.set("q", text);
+  return request<{
+    query: string;
+    people: Person[];
+    items: { id: string; title: string; type: string; owner: string }[];
+    groups: ContentGroup[];
+    truncated: boolean;
+  }>(`/api/search?${query}`, { signal });
+}
+
 export function searchUser(text: string, signal?: AbortSignal, options?: { username?: string; details?: boolean }) {
   const query = new URLSearchParams();
   if (text) query.set("q", text);

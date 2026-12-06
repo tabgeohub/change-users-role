@@ -840,7 +840,8 @@ def member_in_org(gis, user):
     return str(user_org) == str(org_id)
 
 
-_SEARCH_LIMIT = 200
+# -1 keeps paging until the portal reports no further users.
+_SEARCH_LIMIT = -1
 
 
 def _search_clause(text):
@@ -881,13 +882,17 @@ def _user_pages(gis, query, user_type=None, role=None):
     seen = set()
     rows = []
     truncated = False
-    while start > 0 and start not in seen and len(rows) < _SEARCH_LIMIT:
+    while start > 0 and start not in seen:
+        if _SEARCH_LIMIT >= 0 and len(rows) >= _SEARCH_LIMIT:
+            truncated = True
+            break
+        page_size = 100 if _SEARCH_LIMIT < 0 else min(100, _SEARCH_LIMIT - len(rows))
         seen.add(start)
         params = {
             "f": "json",
             "q": query,
             "start": start,
-            "num": min(100, _SEARCH_LIMIT - len(rows)),
+            "num": page_size,
             "sortField": "username",
             "sortOrder": "asc",
             "excludeSystemUsers": "true",
@@ -966,7 +971,7 @@ def search_members(gis, text):
         except Exception:
             app.logger.warning("Member text search failed for %s", text, exc_info=True)
     for item in user_types:
-        if len(found) >= _SEARCH_LIMIT:
+        if _SEARCH_LIMIT >= 0 and len(found) >= _SEARCH_LIMIT:
             truncated = True
             break
         if not _option_matches(item, text):
@@ -979,7 +984,7 @@ def search_members(gis, text):
         except Exception:
             app.logger.warning("Member type search failed for %s", item["id"], exc_info=True)
     for item in roles:
-        if len(found) >= _SEARCH_LIMIT:
+        if _SEARCH_LIMIT >= 0 and len(found) >= _SEARCH_LIMIT:
             truncated = True
             break
         if not _option_matches(item, text):
@@ -992,10 +997,80 @@ def search_members(gis, text):
         except Exception:
             app.logger.warning("Member role search failed for %s", item["id"], exc_info=True)
     people = sorted(found.values(), key=lambda person: ((person["full_name"] or person["username"]).lower(), person["username"].lower()))
-    if len(people) > _SEARCH_LIMIT:
+    if _SEARCH_LIMIT >= 0 and len(people) > _SEARCH_LIMIT:
         truncated = True
         people = people[:_SEARCH_LIMIT]
     return people, truncated
+
+
+def _search_token(text):
+    return re.sub(r"\s+", " ", re.sub(r"[^\w.@+\- ]", " ", text, flags=re.UNICODE)).strip()
+
+
+def _or_query(text, fields):
+    token = _search_token(text)
+    if not token:
+        return ""
+    quoted = '"' + token.replace('"', "") + '"'
+    parts = [f"{field}:{quoted}" for field in fields]
+    if " " not in token:
+        parts.append(f"{fields[0]}:{token}*")
+    return "(" + " OR ".join(parts) + ")"
+
+
+def search_items(gis, text):
+    query = _or_query(text, ("title", "owner", "type", "tags"))
+    if not query:
+        return []
+    try:
+        found = gis.content.search(query=query, max_items=-1, sort_field="title", sort_order="asc") or []
+    except Exception:
+        app.logger.warning("Item search failed for %s", text, exc_info=True)
+        return []
+    rows = []
+    seen = set()
+    for item in found:
+        item_id = getattr(item, "id", None)
+        if not item_id or item_id in seen:
+            continue
+        seen.add(item_id)
+        rows.append(
+            {
+                "id": item_id,
+                "title": getattr(item, "title", None) or item_id,
+                "type": getattr(item, "type", None) or "",
+                "owner": getattr(item, "owner", None) or "",
+            }
+        )
+    rows.sort(key=lambda row: (row["title"] or "").lower())
+    return rows
+
+
+def search_groups(gis, text):
+    query = _or_query(text, ("title", "owner"))
+    if not query:
+        return []
+    try:
+        found = gis.groups.search(query=query, max_groups=10**9, sort_field="title", sort_order="asc") or []
+    except Exception:
+        app.logger.warning("Group search failed for %s", text, exc_info=True)
+        return []
+    rows = []
+    seen = set()
+    for group in found:
+        group_id = getattr(group, "id", None) or getattr(group, "groupid", None)
+        if not group_id or group_id in seen:
+            continue
+        seen.add(group_id)
+        rows.append(
+            {
+                "id": group_id,
+                "title": getattr(group, "title", None) or group_id,
+                "owner": getattr(group, "owner", None) or "",
+            }
+        )
+    rows.sort(key=lambda row: (row["title"] or "").lower())
+    return rows
 
 
 def find_member(gis, username):
@@ -1421,6 +1496,24 @@ def api_users():
         "person": person,
         "items": items,
         "groups": groups,
+        "truncated": truncated,
+    })
+
+
+@app.route("/api/search")
+def api_search():
+    gis, error = require_gis()
+    if error is not None:
+        return error
+    text = (request.args.get("q") or "").strip()
+    if not text:
+        return jsonify({"query": "", "people": [], "items": [], "groups": [], "truncated": False})
+    people, truncated = search_members(gis, text)
+    return jsonify({
+        "query": text,
+        "people": people,
+        "items": search_items(gis, text),
+        "groups": search_groups(gis, text),
         "truncated": truncated,
     })
 

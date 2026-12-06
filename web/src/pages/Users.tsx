@@ -183,7 +183,7 @@ export function ManyUsersPage() {
 
   return (
     <>
-      <SearchPanel title="Find users" text="Search returns every matching member, up to 200." draft={draft} onDraft={setDraft} onSubmit={onSubmit} />
+      <SearchPanel title="Find users" text="Search returns every matching member." draft={draft} onDraft={setDraft} onSubmit={onSubmit} />
       {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {loading && <p className="text-slate-500">Searching…</p>}
       {!loading && searched && people.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No members match {q}.</p>}

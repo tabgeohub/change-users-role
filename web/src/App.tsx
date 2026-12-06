@@ -6,6 +6,7 @@ import { CatalogPage } from "./pages/Catalog";
 import { ConnectionPage } from "./pages/Connection";
 import { MemberPage } from "./pages/Member";
 import { OwnershipPage } from "./pages/Ownership";
+import { SearchPage } from "./pages/Search";
 import { ManyUsersPage, UsersPage } from "./pages/Users";
 
 type SessionApi = {
@@ -74,6 +75,9 @@ function Shell() {
                 <NavLink to="/users/many" className={link}>
                   Find users
                 </NavLink>
+                <NavLink to="/search" className={link}>
+                  Search
+                </NavLink>
               </>
             )}
             {session.can_manage && (
@@ -123,6 +127,7 @@ export function App() {
             <Route path="/" element={<ConnectionPage signIn={signIn} />} />
             <Route path="/users" element={<RequireAuth><UsersPage /></RequireAuth>} />
             <Route path="/users/many" element={<RequireAuth><ManyUsersPage /></RequireAuth>} />
+            <Route path="/search" element={<RequireAuth><SearchPage /></RequireAuth>} />
             <Route path="/users/:username" element={<RequireAuth manager><MemberPage /></RequireAuth>} />
             <Route path="/types" element={<RequireAuth manager><CatalogPage /></RequireAuth>} />
             <Route path="/items" element={<RequireAuth manager><OwnershipPage key="items" kind="items" /></RequireAuth>} />
