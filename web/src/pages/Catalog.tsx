@@ -68,21 +68,30 @@ export function CatalogPage() {
         <p className="mt-2 text-slate-500">Every role in the organization. Privileges are granted by the role. Restrictions are privileges the Administrator role has that this role does not.</p>
         <div className="mt-4 grid gap-4">
           {roles.map((item) => (
-            <article key={item.id} className="rounded-lg border border-slate-200 p-4">
-              <h3 className="text-lg font-semibold">{item.name}</h3>
-              <p className="mt-1 text-sm text-slate-500">{item.assigned || 0} member{item.assigned === 1 ? "" : "s"}</p>
-              {item.description && <p className="mt-2">{item.description}</p>}
-              <div className="mt-3 grid gap-4 md:grid-cols-2">
-                <div>
-                  <h4 className="font-semibold">Privileges</h4>
-                  <List items={item.privileges} empty="No privileges are granted by this role." />
-                </div>
-                <div>
-                  <h4 className="font-semibold">Restrictions</h4>
-                  <List items={item.restrictions} muted />
+            <details key={item.id} className="group rounded-lg border border-slate-200">
+              <summary className="flex cursor-pointer items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
+                <span>
+                  <span className="block text-lg font-semibold">{item.name}</span>
+                  <span className="mt-1 block text-sm font-normal text-slate-500">{item.assigned || 0} member{item.assigned === 1 ? "" : "s"}</span>
+                </span>
+                <svg className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <path fillRule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.17l3.71-3.94a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06z" clipRule="evenodd" />
+                </svg>
+              </summary>
+              <div className="px-4 pb-4">
+                {item.description && <p>{item.description}</p>}
+                <div className="mt-3 grid gap-4 md:grid-cols-2">
+                  <div>
+                    <h4 className="font-semibold">Privileges</h4>
+                    <List items={item.privileges} empty="No privileges are granted by this role." />
+                  </div>
+                  <div>
+                    <h4 className="font-semibold">Restrictions</h4>
+                    <List items={item.restrictions} muted />
+                  </div>
                 </div>
               </div>
-            </article>
+            </details>
           ))}
         </div>
       </section>
