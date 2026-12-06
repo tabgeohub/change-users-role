@@ -1491,6 +1491,8 @@ def api_member(username):
         "item_count": item_count,
         "group_count": group_count,
         "admin_count": admin_count,
+        "items": owned_items,
+        "groups": owned_groups,
     })
 
 
@@ -1547,8 +1549,10 @@ def api_member_reassign(username):
             failed.extend(group_failed)
     _forget_owned(user.username)
     _forget_owned(target["username"])
-    item_count = len(list_owned_items(gis, user.username))
-    group_count = len(list_owned_groups(gis, user.username))
+    owned_items = list_owned_items(gis, user.username)
+    owned_groups = list_owned_groups(gis, user.username)
+    item_count = len(owned_items)
+    group_count = len(owned_groups)
     if failed:
         detail = "; ".join(failed)
         if moved_any:
@@ -1564,6 +1568,8 @@ def api_member_reassign(username):
         "message": message,
         "item_count": item_count,
         "group_count": group_count,
+        "items": owned_items,
+        "groups": owned_groups,
     })
 
 

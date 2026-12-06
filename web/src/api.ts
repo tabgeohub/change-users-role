@@ -8,6 +8,17 @@ import type {
   Session,
 } from "./types";
 
+export type MemberDetail = {
+  member: MemberRecord;
+  user_types: LicenseOption[];
+  roles: LicenseOption[];
+  item_count: number;
+  group_count: number;
+  admin_count: number;
+  items: ContentItem[];
+  groups: ContentGroup[];
+};
+
 export class ApiError extends Error {
   status: number;
 
@@ -74,32 +85,18 @@ export function searchUser(text: string, signal?: AbortSignal, options?: { usern
 }
 
 export function getMember(username: string, signal?: AbortSignal) {
-  return request<{
-    member: MemberRecord;
-    user_types: LicenseOption[];
-    roles: LicenseOption[];
-    item_count: number;
-    group_count: number;
-    admin_count: number;
-  }>(`/api/members/${encodeURIComponent(username)}`, { signal });
+  return request<MemberDetail>(`/api/members/${encodeURIComponent(username)}`, { signal });
 }
 
 export function reassignMemberContent(username: string, target: string, kinds: ("items" | "groups")[]) {
-  return request<{ ok: boolean; message: string; item_count: number; group_count: number }>(
+  return request<{ ok: boolean; message: string; item_count: number; group_count: number; items: ContentItem[]; groups: ContentGroup[] }>(
     `/api/members/${encodeURIComponent(username)}/reassign`,
     { method: "POST", body: JSON.stringify({ target, kinds }) },
   );
 }
 
 export function updateMember(username: string, userType: string, role: string) {
-  return request<{
-    member: MemberRecord;
-    user_types: LicenseOption[];
-    roles: LicenseOption[];
-    item_count: number;
-    group_count: number;
-    admin_count: number;
-  }>(
+  return request<MemberDetail>(
     `/api/members/${encodeURIComponent(username)}`,
     { method: "POST", body: JSON.stringify({ user_type: userType, role }) },
   );

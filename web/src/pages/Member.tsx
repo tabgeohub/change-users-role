@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
 import { buttonClass, inputClass } from "./Connection";
-import type { LicenseOption, MemberRecord } from "../types";
+import type { ContentGroup, ContentItem, LicenseOption, MemberRecord } from "../types";
 
 export function MemberPage() {
   const { username = "" } = useParams();
@@ -15,6 +15,8 @@ export function MemberPage() {
   const [notice, setNotice] = useState("");
   const [itemCount, setItemCount] = useState(0);
   const [groupCount, setGroupCount] = useState(0);
+  const [items, setItems] = useState<ContentItem[]>([]);
+  const [groups, setGroups] = useState<ContentGroup[]>([]);
   const [adminCount, setAdminCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
@@ -34,6 +36,8 @@ export function MemberPage() {
         setRole(result.member.role_id);
         setItemCount(result.item_count || 0);
         setGroupCount(result.group_count || 0);
+        setItems(result.items || []);
+        setGroups(result.groups || []);
         setAdminCount(result.admin_count || 0);
       })
       .catch((exc) => {
@@ -59,6 +63,8 @@ export function MemberPage() {
       setRole(result.member.role_id);
       setItemCount(result.item_count || 0);
       setGroupCount(result.group_count || 0);
+      setItems(result.items || []);
+      setGroups(result.groups || []);
       setAdminCount(result.admin_count || 0);
       setNotice(`Updated ${result.member.full_name || result.member.username}.`);
     } catch (exc) {
@@ -103,6 +109,8 @@ export function MemberPage() {
       const result = await reassignMemberContent(username, target, reassign);
       setItemCount(result.item_count);
       setGroupCount(result.group_count);
+      setItems(result.items || []);
+      setGroups(result.groups || []);
       if (result.ok) setNotice(result.message);
       else setError(result.message || "Could not assign them.");
     } catch (exc) {
@@ -206,6 +214,48 @@ export function MemberPage() {
             {pending ? "Updating…" : "Update member"}
           </button>
         </form>
+        {(items.length > 0 || groups.length > 0) && (
+          <div className="mt-6 grid gap-6 lg:grid-cols-2">
+            {items.length > 0 && (
+              <div>
+                <h3 className="font-semibold">Items</h3>
+                <p className="mt-1 text-sm text-slate-500">{items.length} item{items.length === 1 ? "" : "s"}</p>
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="text-slate-500">
+                      <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th></tr>
+                    </thead>
+                    <tbody>
+                      {items.map((item) => (
+                        <tr key={item.id} className="border-t border-slate-100">
+                          <td className="py-2 pr-3">{item.title}</td>
+                          <td className="pr-3">{item.type || "—"}</td>
+                          <td>{item.folder || "Root"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+            {groups.length > 0 && (
+              <div>
+                <h3 className="font-semibold">Groups</h3>
+                <p className="mt-1 text-sm text-slate-500">{groups.length} group{groups.length === 1 ? "" : "s"}</p>
+                <table className="mt-2 w-full text-left text-sm">
+                  <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
+                  <tbody>
+                    {groups.map((group) => (
+                      <tr key={group.id} className="border-t border-slate-100">
+                        <td className="py-2">{group.title}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </section>
     </>
   );
