@@ -46,7 +46,7 @@ export function ConnectionPage({ signIn }: { signIn: (portal: string, username: 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="text-xl font-semibold">{session.signed_in ? "Sign in as someone else" : "Sign in"}</h2>
         <p className="mt-2 text-slate-500">
-          Use an ArcGIS organization account. Viewers only see user search. Other user types can open every page.
+          Sign in with your ArcGIS account. Portal actions run as the background account. Viewers only see user search. Other user types can open every page.
         </p>
         <form onSubmit={onSubmit} className="mt-4 grid gap-3">
           <Field label="Portal URL">

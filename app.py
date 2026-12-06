@@ -11,9 +11,9 @@ from arcgis.gis import GIS
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "upgrade-users-local")
 
-# Passwords and portal connections stay in this process.
-_passwords = {}
+# The background portal connection stays in this process.
 _gis_cache = {}
+_BACKGROUND_KEY = ("background",)
 _inventory_cache = {}
 _owned_cache = {}
 _INVENTORY_TTL = 300
@@ -380,44 +380,42 @@ def connect(url, username, password):
     return GIS(portal, username.strip(), password)
 
 
-def remember_login(url, username, password):
-    portal = (url or "").strip() or "https://www.arcgis.com"
-    username = username.strip()
-    session["signed_in"] = True
-    session["portal_url"] = portal
-    session["username"] = username
-    _passwords[(portal, username)] = password
-
-
-def credentials_from_session():
+def background_credentials():
+    """The env account that performs portal actions. This is not an application sign-in."""
     load_env_file()
-    if session.get("signed_in"):
-        portal = session.get("portal_url")
-        username = session.get("username")
-        password = _passwords.get((portal, username))
-        if password:
-            return portal, username, password
-    env_user = os.environ.get("ARCGIS_USERNAME", "").strip()
-    env_password = os.environ.get("ARCGIS_PASSWORD", "")
-    if env_user and env_password:
-        portal = os.environ.get("ARCGIS_URL") or "https://www.arcgis.com"
-        remember_login(portal, env_user, env_password)
-        return portal, env_user, env_password
-    return None
+    username = os.environ.get("ARCGIS_USERNAME", "").strip()
+    password = os.environ.get("ARCGIS_PASSWORD", "")
+    if not username or not password:
+        return None
+    portal = (os.environ.get("ARCGIS_URL") or "https://www.arcgis.com").strip()
+    return portal, username, password
+
+
+def background_gis():
+    found = background_credentials()
+    if not found:
+        raise RuntimeError("The background account is not configured.")
+    cached = _gis_cache.get(_BACKGROUND_KEY)
+    if cached is not None:
+        return cached
+    portal, username, password = found
+    gis = connect(portal, username, password)
+    _gis_cache[_BACKGROUND_KEY] = gis
+    return gis
+
+
+def _org_id(gis):
+    try:
+        return str(gis.properties["id"] or "")
+    except Exception:
+        return ""
 
 
 def current_gis():
-    found = credentials_from_session()
-    if not found:
+    """Portal connection for a request. Requires an application sign-in, then uses the background account."""
+    if not session.get("signed_in"):
         return None
-    portal, username, password = found
-    key = (portal, username)
-    cached = _gis_cache.get(key)
-    if cached is not None:
-        return cached
-    gis = connect(portal, username, password)
-    _gis_cache[key] = gis
-    return gis
+    return background_gis()
 
 
 def signed_in_is_viewer(gis):
@@ -1334,13 +1332,20 @@ def account_summary(gis):
     }
 
 
-def remember_portal(gis, portal_url, username, password):
-    viewer = signed_in_is_viewer(gis)
-    session["is_viewer"] = viewer
-    session["organization"] = org_title(gis)
-    remember_login(portal_url, username, password)
-    _gis_cache[(session["portal_url"], session["username"])] = gis
-    return viewer
+def remember_person(user_gis, portal_url, username):
+    """Record who signed in through the application. Their connection is not used for later actions."""
+    summary = account_summary(user_gis)
+    session["signed_in"] = True
+    session["portal_url"] = (portal_url or "").strip() or "https://www.arcgis.com"
+    session["username"] = username.strip()
+    session["is_viewer"] = signed_in_is_viewer(user_gis)
+    session["organization"] = summary.get("organization") or org_title(user_gis)
+    session["summary"] = {
+        "username": summary.get("username") or username.strip(),
+        "full_name": summary.get("full_name") or "",
+        "user_type": summary.get("user_type") or "",
+        "role": summary.get("role") or "",
+    }
 
 
 def _empty_session():
@@ -1355,21 +1360,10 @@ def _empty_session():
     }
 
 
-def public_session(gis):
-    if "is_viewer" not in session:
-        session["is_viewer"] = signed_in_is_viewer(gis)
-    if "organization" not in session:
-        session["organization"] = org_title(gis)
-    summary = session.get("summary")
-    if not summary:
-        summary = account_summary(gis)
-        session["summary"] = {
-            "username": summary.get("username") or "",
-            "full_name": summary.get("full_name") or "",
-            "user_type": summary.get("user_type") or "",
-            "role": summary.get("role") or "",
-        }
-        summary = session["summary"]
+def public_session():
+    if not session.get("signed_in"):
+        return _empty_session()
+    summary = session.get("summary") or {}
     return {
         "signed_in": True,
         "can_manage": not session.get("is_viewer"),
@@ -1385,7 +1379,7 @@ def require_gis():
     try:
         gis = current_gis()
     except Exception as exc:
-        return None, (jsonify({"error": f"Could not sign in. {exc}"}), 401)
+        return None, (jsonify({"error": f"Could not use the background account. {exc}"}), 503)
     if gis is None:
         return None, (jsonify({"error": "Sign in required.", **_empty_session()}), 401)
     return gis, None
@@ -1395,8 +1389,6 @@ def require_manager():
     gis, error = require_gis()
     if error is not None:
         return None, error
-    if "is_viewer" not in session:
-        session["is_viewer"] = signed_in_is_viewer(gis)
     if session.get("is_viewer"):
         return None, (jsonify({"error": "Viewers can only search users."}), 403)
     return gis, None
@@ -1434,10 +1426,6 @@ def _ownership_lookup(gis):
 @app.route("/api/session", methods=["GET", "POST", "DELETE"])
 def api_session():
     if request.method == "DELETE":
-        portal = session.get("portal_url")
-        username = session.get("username")
-        _gis_cache.pop((portal, username), None)
-        _passwords.pop((portal, username), None)
         _forget_inventory()
         session.clear()
         return jsonify(_empty_session())
@@ -1449,23 +1437,26 @@ def api_session():
         password = body.get("password") or ""
         if not username or not password:
             return jsonify({"error": "Enter a username and password."}), 400
+        if background_credentials() is None:
+            return jsonify({"error": "The background account is not configured."}), 503
         try:
-            gis = connect(portal_url, username, password)
-            remember_portal(gis, portal_url, username, password)
+            user_gis = connect(portal_url, username, password)
         except Exception as exc:
             return jsonify({"error": f"Could not sign in. {exc}"}), 401
-        return jsonify(public_session(gis))
+        try:
+            actor = background_gis()
+        except Exception as exc:
+            return jsonify({"error": f"Could not use the background account. {exc}"}), 503
+        user_org = _org_id(user_gis)
+        actor_org = _org_id(actor)
+        if user_org and actor_org and user_org != actor_org:
+            return jsonify({"error": "This account is not in the background account's organization."}), 403
+        remember_person(user_gis, portal_url, username)
+        return jsonify(public_session())
 
-    gis, error = require_gis()
-    if error is not None:
-        payload, status = error
-        message = ""
-        if hasattr(payload, "get_json"):
-            message = (payload.get_json(silent=True) or {}).get("error") or ""
-        if status == 401 and message == "Sign in required.":
-            return jsonify(_empty_session())
-        return error
-    return jsonify(public_session(gis))
+    if not session.get("signed_in"):
+        return jsonify(_empty_session())
+    return jsonify(public_session())
 
 
 @app.route("/api/users")
