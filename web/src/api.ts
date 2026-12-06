@@ -69,11 +69,12 @@ export function signOut() {
   return request<Session>("/api/session", { method: "DELETE" });
 }
 
-export function searchAll(text: string, signal?: AbortSignal) {
-  const query = new URLSearchParams();
+export function searchAll(text: string, kind: "users" | "items" | "groups", signal?: AbortSignal) {
+  const query = new URLSearchParams({ kind });
   if (text) query.set("q", text);
   return request<{
     query: string;
+    kind: string;
     people: Person[];
     items: { id: string; title: string; type: string; owner: string }[];
     groups: ContentGroup[];

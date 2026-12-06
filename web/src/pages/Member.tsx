@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
 import { buttonClass, inputClass } from "./Connection";
+import { Paged } from "./paging";
 import type { ContentGroup, ContentItem, LicenseOption, MemberRecord } from "../types";
 
 export function MemberPage() {
@@ -220,38 +221,46 @@ export function MemberPage() {
               <div>
                 <h3 className="font-semibold">Items</h3>
                 <p className="mt-1 text-sm text-slate-500">{items.length} item{items.length === 1 ? "" : "s"}</p>
-                <div className="mt-2 overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="text-slate-500">
-                      <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th></tr>
-                    </thead>
-                    <tbody>
-                      {items.map((item) => (
-                        <tr key={item.id} className="border-t border-slate-100">
-                          <td className="py-2 pr-3">{item.title}</td>
-                          <td className="pr-3">{item.type || "—"}</td>
-                          <td>{item.folder || "Root"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <Paged items={items} resetKey={member.username}>
+                  {(rows) => (
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="text-slate-500">
+                          <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th></tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((item) => (
+                            <tr key={item.id} className="border-t border-slate-100">
+                              <td className="py-2 pr-3">{item.title}</td>
+                              <td className="pr-3">{item.type || "—"}</td>
+                              <td>{item.folder || "Root"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Paged>
               </div>
             )}
             {groups.length > 0 && (
               <div>
                 <h3 className="font-semibold">Groups</h3>
                 <p className="mt-1 text-sm text-slate-500">{groups.length} group{groups.length === 1 ? "" : "s"}</p>
-                <table className="mt-2 w-full text-left text-sm">
-                  <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
-                  <tbody>
-                    {groups.map((group) => (
-                      <tr key={group.id} className="border-t border-slate-100">
-                        <td className="py-2">{group.title}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <Paged items={groups} resetKey={member.username}>
+                  {(rows) => (
+                    <table className="mt-2 w-full text-left text-sm">
+                      <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
+                      <tbody>
+                        {rows.map((group) => (
+                          <tr key={group.id} className="border-t border-slate-100">
+                            <td className="py-2">{group.title}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </Paged>
               </div>
             )}
           </div>

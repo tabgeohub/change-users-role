@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { ApiError, searchUser } from "../api";
 import { useSession } from "../App";
 import { buttonClass, inputClass } from "./Connection";
+import { Paged } from "./paging";
 import type { ContentGroup, ContentItem, Person } from "../types";
 
 const searchHint = "Username, name, id, user type, or role";
@@ -76,6 +77,7 @@ export function UsersPage() {
       {!loading && showChoices && (
         <PeopleTable
           people={people}
+          resetKey={q || username}
           canManage={session.can_manage}
           onChoose={(choice) => setParams({ q, username: choice.username })}
         />
@@ -102,30 +104,38 @@ export function UsersPage() {
           </section>
           <div className="grid gap-5 lg:grid-cols-[1.4fr_0.8fr]">
             <RecordCard title="Items" count={items.length} noun="item" empty="This member owns no items.">
-              <table className="mt-3 w-full text-left text-sm">
-                <thead className="text-slate-500">
-                  <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th></tr>
-                </thead>
-                <tbody>
-                  {items.map((item) => (
-                    <tr key={item.id} className="border-t border-slate-100">
-                      <td className="py-2 pr-3">{item.title}</td>
-                      <td className="pr-3">{item.type || "—"}</td>
-                      <td>{item.folder || "Root"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <Paged items={items} resetKey={person.username}>
+                {(rows) => (
+                  <table className="mt-3 w-full text-left text-sm">
+                    <thead className="text-slate-500">
+                      <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th></tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((item) => (
+                        <tr key={item.id} className="border-t border-slate-100">
+                          <td className="py-2 pr-3">{item.title}</td>
+                          <td className="pr-3">{item.type || "—"}</td>
+                          <td>{item.folder || "Root"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Paged>
             </RecordCard>
             <RecordCard title="Groups" count={groups.length} noun="group" empty="This member owns no groups.">
-              <table className="mt-3 w-full text-left text-sm">
-                <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
-                <tbody>
-                  {groups.map((group) => (
-                    <tr key={group.id} className="border-t border-slate-100"><td className="py-2">{group.title}</td></tr>
-                  ))}
-                </tbody>
-              </table>
+              <Paged items={groups} resetKey={person.username}>
+                {(rows) => (
+                  <table className="mt-3 w-full text-left text-sm">
+                    <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
+                    <tbody>
+                      {rows.map((group) => (
+                        <tr key={group.id} className="border-t border-slate-100"><td className="py-2">{group.title}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Paged>
             </RecordCard>
           </div>
         </>
@@ -188,7 +198,7 @@ export function ManyUsersPage() {
       {loading && <p className="text-slate-500">Searching…</p>}
       {!loading && searched && people.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No members match {q}.</p>}
       {truncated && <p className="text-sm text-slate-500">Showing the first {people.length} matches. Refine the search to narrow the list.</p>}
-      {!loading && people.length > 0 && <PeopleTable people={people} canManage={session.can_manage} />}
+      {!loading && people.length > 0 && <PeopleTable people={people} resetKey={q} canManage={session.can_manage} />}
     </>
   );
 }
@@ -215,44 +225,48 @@ function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
   );
 }
 
-function PeopleTable({ people, canManage, onChoose }: { people: Person[]; canManage: boolean; onChoose?: (person: Person) => void }) {
+function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person[]; resetKey: string; canManage: boolean; onChoose?: (person: Person) => void }) {
   return (
     <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-5">
       <h2 className="text-xl font-semibold">{people.length} member{people.length === 1 ? "" : "s"}</h2>
-      <table className="mt-3 w-full text-left text-sm">
-        <thead className="text-slate-500">
-          <tr>
-            <th className="py-2 pr-3">Name</th>
-            <th className="pr-3">Username</th>
-            <th className="pr-3">Id</th>
-            <th className="pr-3">Type</th>
-            <th className="pr-3">Role</th>
-            {canManage && <th />}
-          </tr>
-        </thead>
-        <tbody>
-          {people.map((person) => (
-            <tr key={person.username} className="border-t border-slate-100">
-              <td className="py-2 pr-3">
-                {onChoose ? (
-                  <button type="button" className="text-left text-[#0079c1]" onClick={() => onChoose(person)}>{person.full_name || person.username}</button>
-                ) : (
-                  person.full_name || person.username
-                )}
-              </td>
-              <td className="pr-3 font-mono">{person.username}</td>
-              <td className="pr-3 font-mono">{person.id || person.username}</td>
-              <td className="pr-3">{person.user_type}</td>
-              <td className="pr-3">{person.role}</td>
-              {canManage && (
-                <td className="py-2 text-right">
-                  <Link className="text-[#0079c1]" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <Paged items={people} resetKey={resetKey}>
+        {(rows) => (
+          <table className="mt-3 w-full text-left text-sm">
+            <thead className="text-slate-500">
+              <tr>
+                <th className="py-2 pr-3">Name</th>
+                <th className="pr-3">Username</th>
+                <th className="pr-3">Id</th>
+                <th className="pr-3">Type</th>
+                <th className="pr-3">Role</th>
+                {canManage && <th />}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((person) => (
+                <tr key={person.username} className="border-t border-slate-100">
+                  <td className="py-2 pr-3">
+                    {onChoose ? (
+                      <button type="button" className="text-left text-[#0079c1]" onClick={() => onChoose(person)}>{person.full_name || person.username}</button>
+                    ) : (
+                      person.full_name || person.username
+                    )}
+                  </td>
+                  <td className="pr-3 font-mono">{person.username}</td>
+                  <td className="pr-3 font-mono">{person.id || person.username}</td>
+                  <td className="pr-3">{person.user_type}</td>
+                  <td className="pr-3">{person.role}</td>
+                  {canManage && (
+                    <td className="py-2 text-right">
+                      <Link className="text-[#0079c1]" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Paged>
     </section>
   );
 }

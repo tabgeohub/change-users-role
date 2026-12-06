@@ -75,8 +75,14 @@ function Shell() {
                 <NavLink to="/users/many" className={link}>
                   Find users
                 </NavLink>
-                <NavLink to="/search" className={link}>
-                  Search
+                <NavLink to="/search/users" className={link}>
+                  Search users
+                </NavLink>
+                <NavLink to="/search/items" className={link}>
+                  Search items
+                </NavLink>
+                <NavLink to="/search/groups" className={link}>
+                  Search groups
                 </NavLink>
               </>
             )}
@@ -127,7 +133,10 @@ export function App() {
             <Route path="/" element={<ConnectionPage signIn={signIn} />} />
             <Route path="/users" element={<RequireAuth><UsersPage /></RequireAuth>} />
             <Route path="/users/many" element={<RequireAuth><ManyUsersPage /></RequireAuth>} />
-            <Route path="/search" element={<RequireAuth><SearchPage /></RequireAuth>} />
+            <Route path="/search" element={<Navigate to="/search/users" replace />} />
+            <Route path="/search/users" element={<RequireAuth><SearchPage key="users" kind="users" /></RequireAuth>} />
+            <Route path="/search/items" element={<RequireAuth><SearchPage key="items" kind="items" /></RequireAuth>} />
+            <Route path="/search/groups" element={<RequireAuth><SearchPage key="groups" kind="groups" /></RequireAuth>} />
             <Route path="/users/:username" element={<RequireAuth manager><MemberPage /></RequireAuth>} />
             <Route path="/types" element={<RequireAuth manager><CatalogPage /></RequireAuth>} />
             <Route path="/items" element={<RequireAuth manager><OwnershipPage key="items" kind="items" /></RequireAuth>} />

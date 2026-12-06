@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ApiError, getOwnership, moveOwnership } from "../api";
 import { buttonClass, inputClass } from "./Connection";
+import { Paged } from "./paging";
 import type { ContentItem, OwnershipResult } from "../types";
 
 export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
@@ -70,7 +71,6 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
   }
 
   const records = result?.records ?? [];
-  const allSelected = records.length > 0 && selected.length === records.length;
 
   return (
     <>
@@ -104,40 +104,48 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
           <p className="mt-1 text-slate-500">{records.length} {noun}{records.length === 1 ? "" : "s"}</p>
           {records.length ? (
             <form onSubmit={onMove} className="mt-3">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="text-slate-500">
-                    <tr>
-                      <th className="w-10 py-2">
-                        <input
-                          type="checkbox"
-                          aria-label="Select all"
-                          checked={allSelected}
-                          onChange={() => setSelected(allSelected ? [] : records.map((record) => record.id))}
-                        />
-                      </th>
-                      <th>Title</th>
-                      {kind === "items" && <><th>Type</th><th>Folder</th></>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {records.map((record) => (
-                      <tr key={record.id} className="border-t border-slate-100">
-                        <td className="py-2">
-                          <input type="checkbox" aria-label={record.title} checked={selected.includes(record.id)} onChange={() => toggle(record.id)} />
-                        </td>
-                        <td className="pr-3">{record.title}</td>
-                        {kind === "items" && (
-                          <>
-                            <td className="pr-3">{(record as ContentItem).type || "—"}</td>
-                            <td>{(record as ContentItem).folder || "Root"}</td>
-                          </>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <Paged<ContentItem | { id: string; title: string }> items={records} resetKey={`${kind}:${owner}:${target}`}>
+                {(rows) => {
+                  const pageIds = rows.map((record) => record.id);
+                  const pageSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id));
+                  return (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="text-slate-500">
+                          <tr>
+                            <th className="w-10 py-2">
+                              <input
+                                type="checkbox"
+                                aria-label="Select page"
+                                checked={pageSelected}
+                                onChange={() => setSelected((current) => pageSelected ? current.filter((id) => !pageIds.includes(id)) : [...new Set([...current, ...pageIds])])}
+                              />
+                            </th>
+                            <th>Title</th>
+                            {kind === "items" && <><th>Type</th><th>Folder</th></>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((record) => (
+                            <tr key={record.id} className="border-t border-slate-100">
+                              <td className="py-2">
+                                <input type="checkbox" aria-label={record.title} checked={selected.includes(record.id)} onChange={() => toggle(record.id)} />
+                              </td>
+                              <td className="pr-3">{record.title}</td>
+                              {kind === "items" && (
+                                <>
+                                  <td className="pr-3">{(record as ContentItem).type || "—"}</td>
+                                  <td>{(record as ContentItem).folder || "Root"}</td>
+                                </>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                }}
+              </Paged>
               <button type="submit" disabled={pending || selected.length === 0} className={`${buttonClass} mt-4`}>
                 {pending ? "Moving…" : `Move selected ${noun}s`}
               </button>

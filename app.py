@@ -1506,14 +1506,26 @@ def api_search():
     if error is not None:
         return error
     text = (request.args.get("q") or "").strip()
+    kind = (request.args.get("kind") or "all").strip().lower()
+    if kind not in {"all", "users", "items", "groups"}:
+        kind = "all"
     if not text:
-        return jsonify({"query": "", "people": [], "items": [], "groups": [], "truncated": False})
-    people, truncated = search_members(gis, text)
+        return jsonify({"query": "", "kind": kind, "people": [], "items": [], "groups": [], "truncated": False})
+    people, truncated = ([], False)
+    items = []
+    groups = []
+    if kind in {"all", "users"}:
+        people, truncated = search_members(gis, text)
+    if kind in {"all", "items"}:
+        items = search_items(gis, text)
+    if kind in {"all", "groups"}:
+        groups = search_groups(gis, text)
     return jsonify({
         "query": text,
+        "kind": kind,
         "people": people,
-        "items": search_items(gis, text),
-        "groups": search_groups(gis, text),
+        "items": items,
+        "groups": groups,
         "truncated": truncated,
     })
 
