@@ -22,6 +22,7 @@ export function MemberPage() {
   const [groupCount, setGroupCount] = useState(0);
   const [items, setItems] = useState<ContentItem[]>([]);
   const [groups, setGroups] = useState<ContentGroup[]>([]);
+  const [contentTab, setContentTab] = useState<"items" | "groups">("items");
   const [adminCount, setAdminCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
@@ -35,6 +36,7 @@ export function MemberPage() {
     setError("");
     getMember(username, controller.signal)
       .then((result) => {
+        setContentTab(result.items?.length ? "items" : "groups");
         setMember(result.member);
         setUserTypes(result.user_types);
         setRoles(result.roles);
@@ -228,13 +230,35 @@ export function MemberPage() {
             {pending ? "Updating…" : "Update member"}
           </button>
         </form>
-        {(items.length > 0 || groups.length > 0) && (
-          <div className="mt-6 grid gap-6 lg:grid-cols-2">
-            {items.length > 0 && (
-              <div>
-                <h3 className="font-semibold">Items</h3>
-                <p className="mt-1 text-sm text-slate-500">{items.length} item{items.length === 1 ? "" : "s"}</p>
-                <Paged items={items} resetKey={member.username}>
+          <div className="mt-6 min-w-0">
+            <div className="flex gap-2" role="tablist" aria-label="Member content">
+              {(["items", "groups"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  id={`member-${tab}-tab`}
+                  aria-controls={`member-${tab}-panel`}
+                  aria-selected={contentTab === tab}
+                  tabIndex={contentTab === tab ? 0 : -1}
+                  onClick={() => setContentTab(tab)}
+                  onKeyDown={(event) => {
+                    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                    event.preventDefault();
+                    const next = event.key === "Home" ? "items" : event.key === "End" ? "groups" : tab === "items" ? "groups" : "items";
+                    setContentTab(next);
+                    document.getElementById(`member-${next}-tab`)?.focus();
+                  }}
+                  className={`rounded-md px-4 py-2 text-sm font-semibold ${contentTab === tab ? "bg-accent text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                >
+                  {tab === "items" ? `Items (${items.length})` : `Groups (${groups.length})`}
+                </button>
+              ))}
+            </div>
+              <div id="member-items-panel" role="tabpanel" aria-labelledby="member-items-tab" tabIndex={0} hidden={contentTab !== "items"} className="mt-4 min-w-0">
+                <p className="mb-3 text-sm text-slate-500">{reassign.includes("items") ? "These items must be reassigned before applying the selected user type or role." : "Items currently owned by this member."}</p>
+                {items.length === 0 && <p className="empty-state">This member has no items to reassign.</p>}
+                {items.length > 0 && <Paged items={items} resetKey={member.username}>
                   {(rows) => (
                     <div className="mt-2 overflow-x-auto">
                       <Table className="w-full text-left text-sm">
@@ -257,14 +281,12 @@ export function MemberPage() {
                       </Table>
                     </div>
                   )}
-                </Paged>
+                </Paged>}
               </div>
-            )}
-            {groups.length > 0 && (
-              <div>
-                <h3 className="font-semibold">Groups</h3>
-                <p className="mt-1 text-sm text-slate-500">{groups.length} group{groups.length === 1 ? "" : "s"}</p>
-                <Paged items={groups} resetKey={member.username}>
+              <div id="member-groups-panel" role="tabpanel" aria-labelledby="member-groups-tab" tabIndex={0} hidden={contentTab !== "groups"} className="mt-4 min-w-0">
+                <p className="mb-3 text-sm text-slate-500">{reassign.includes("groups") ? "These groups must be reassigned before applying the selected user type or role." : "Groups currently owned by this member."}</p>
+                {groups.length === 0 && <p className="empty-state">This member has no groups to reassign.</p>}
+                {groups.length > 0 && <Paged items={groups} resetKey={member.username}>
                   {(rows) => (
                     <Table className="mt-2 w-full text-left text-sm">
                       <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
@@ -277,11 +299,9 @@ export function MemberPage() {
                       </tbody>
                     </Table>
                   )}
-                </Paged>
+                </Paged>}
               </div>
-            )}
           </div>
-        )}
       </section>
       {confirmAssign && (
         <ConfirmDialog

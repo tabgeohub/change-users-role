@@ -2261,40 +2261,57 @@ def _find_extension(gis, extension_id):
     return None, data
 
 
-def _cached_people(gis):
+def _cached_people(gis, additional_usernames=()):
     portal = session.get("portal_url") or ""
     now = time.monotonic()
     hit = _people_cache.get(portal)
-    if hit and now - hit[0] < _OWNED_TTL:
-        return hit[1]
+    cached = hit[1] if hit and now - hit[0] < _OWNED_TTL else None
+    requested = {name.lower(): name for name in additional_usernames if name}
+    if cached is not None and requested.keys() <= {p["username"].lower() for p in cached}:
+        return cached
     try:
         user_types, roles = license_inventory(gis, detailed=False)
     except Exception:
         user_types, roles = [], []
-    type_names = {item["id"]: item["name"] for item in user_types}
-    type_names.update(FALLBACK_USER_TYPES)
-    role_names = {item["id"]: item["name"] for item in roles}
-    role_names.update(BUILTIN_ROLES)
-    try:
-        rows, _truncated = _user_pages(gis, "")
-    except Exception:
-        app.logger.warning("Could not list members for extensions", exc_info=True)
+    type_names = {**FALLBACK_USER_TYPES, **{item["id"]: item["name"] for item in user_types}}
+    role_names = {**BUILTIN_ROLES, **{item["id"]: item["name"] for item in roles}}
+    if cached is None:
+        try:
+            rows, _truncated = _user_pages(gis, "")
+        except Exception:
+            app.logger.warning("Could not list members for extensions", exc_info=True)
+            rows = []
+    else:
         rows = []
-    people = []
-    seen = set()
+    people = {p["username"].lower(): p for p in (cached or [])}
+    records = {}
     for row in rows:
-        if not isinstance(row, dict):
-            continue
-        if not row.get("userLicenseTypeId") and row.get("userType"):
-            row = {**row, "userLicenseTypeId": row.get("userType")}
+        if isinstance(row, dict) and row.get("username"):
+            records[str(row["username"]).strip().lower()] = dict(row)
+    for key, username in requested.items():
+        if key not in people:
+            records.setdefault(key, {"username": username})
+    for key, row in records.items():
+        # Search and entitlement listings can omit the license and custom role ID.
+        # Hydrate before both display-name resolution and eligibility checks.
+        if not row.get("userLicenseTypeId") or not row.get("roleId"):
+            try:
+                user = gis.users.get(row["username"])
+                if user is not None:
+                    for field in ("id", "fullName", "userLicenseTypeId", "roleId", "role"):
+                        value = getattr(user, field, None)
+                        if value is None and hasattr(user, "get"):
+                            value = user.get(field)
+                        if value:
+                            row[field] = value
+            except Exception:
+                app.logger.warning("Could not load extension member %s", row["username"], exc_info=True)
         person = _person_from_dict(row, type_names, role_names)
-        if not person or person["username"].lower() in seen:
-            continue
-        seen.add(person["username"].lower())
-        people.append(person)
-    people.sort(key=lambda item: (item.get("full_name") or item["username"]).lower())
-    _people_cache[portal] = (now, people)
-    return people
+        if person:
+            people[key] = person
+    result = sorted(people.values(), key=lambda item: (item.get("full_name") or item["username"]).lower())
+    _people_cache[portal] = (now, result)
+    return result
 
 
 def _row_entitlements(row):
@@ -2308,7 +2325,6 @@ def _extension_users(gis, extension_id):
     ext, data = _find_extension(gis, extension_id)
     if ext is None:
         return None
-    people = _cached_people(gis)
     listing_rows = data["listings"].get(ext["listing_id"], []) if ext.get("listing_id") else []
     wanted = (ext.get("entitlement") or "").lower()
     addon = {}
@@ -2316,6 +2332,7 @@ def _extension_users(gis, extension_id):
         username = str(row.get("username") or "").strip()
         if username and any(item.lower() == wanted for item in _row_entitlements(row)):
             addon[username.lower()] = username
+    people = _cached_people(gis, addon.values())
     included_ids = set(ext["included_ids"])
     compatible_ids = set(ext["compatible_ids"])
     role_ids = set(ext["role_ids"])
