@@ -1,0 +1,426 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { ApiError, getExtensions, getExtensionUsers, transferExtension } from "../api";
+import type { ExtensionHolder, Person, PortalExtension } from "../types";
+import { ConfirmDialog } from "./Confirm";
+import { buttonClass } from "./Connection";
+import { PageControls, usePaged } from "./paging";
+
+const PAGE = 10;
+type View = "info" | "users" | "switch";
+
+export function ExtensionsPage() {
+  const [view, setView] = useState<View>("info");
+  const [extensions, setExtensions] = useState<PortalExtension[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getExtensions(controller.signal)
+      .then((result) => {
+        setExtensions(result.extensions);
+        setSelectedId((current) => current || result.extensions[0]?.id || "");
+      })
+      .catch((exc) => {
+        if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load extensions.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const selected = extensions.find((item) => item.id === selectedId) || null;
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <h2 className="text-xl font-semibold">Extensions (add-ons)</h2>
+      <p className="mt-2 text-slate-500">
+        User type extensions and add-on licenses in this portal. A member can use an extension when the user type allows it and the role includes the privileges it needs.
+      </p>
+      <div className="mt-4 flex gap-2" role="tablist">
+        <TabButton active={view === "info"} onClick={() => setView("info")}>Info</TabButton>
+        <TabButton active={view === "users"} onClick={() => setView("users")}>Users</TabButton>
+        <TabButton active={view === "switch"} onClick={() => setView("switch")}>Switch</TabButton>
+      </div>
+      {loading && <p className="mt-4 text-slate-500">Loading extensions…</p>}
+      {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {!loading && !error && extensions.length === 0 && <p className="mt-4 text-slate-500">This portal has no extensions.</p>}
+      {!loading && !error && extensions.length > 0 && view === "info" && <InfoTab extensions={extensions} />}
+      {!loading && !error && extensions.length > 0 && view === "users" && (
+        <UsersTab extensions={extensions} selectedId={selectedId} onSelect={setSelectedId} />
+      )}
+      {!loading && !error && extensions.length > 0 && view === "switch" && selected && (
+        <SwitchTab
+          extensions={extensions}
+          selected={selected}
+          onSelect={setSelectedId}
+          onMoved={(next) => setExtensions((current) => current.map((item) => (item.id === next.id ? next : item)))}
+        />
+      )}
+    </section>
+  );
+}
+
+function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={`rounded-md px-3 py-1.5 text-sm font-semibold ${active ? "bg-[#0079c1] text-white" : "bg-slate-100 text-slate-700"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function ExtensionIcon({ ext, size = "h-10 w-10" }: { ext: PortalExtension; size?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!ext.icon || failed) {
+    return (
+      <span className={`grid ${size} shrink-0 place-items-center rounded-lg bg-sky-100 text-sm font-semibold text-[#0079c1]`}>
+        {ext.name.slice(0, 1).toUpperCase()}
+      </span>
+    );
+  }
+  return <img src={ext.icon} alt="" className={`${size} shrink-0 rounded-lg object-contain`} onError={() => setFailed(true)} />;
+}
+
+function ExtensionButtons({ extensions, selectedId, onSelect }: { extensions: PortalExtension[]; selectedId: string; onSelect: (id: string) => void }) {
+  return (
+    <div className="mt-4 flex flex-wrap gap-2">
+      {extensions.map((ext) => {
+        const active = ext.id === selectedId;
+        return (
+          <button
+            key={ext.id}
+            type="button"
+            onClick={() => onSelect(ext.id)}
+            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${active ? "border-[#0079c1] bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+          >
+            <ExtensionIcon ext={ext} />
+            <span className="font-semibold">{ext.name}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function InfoTab({ extensions }: { extensions: PortalExtension[] }) {
+  return (
+    <div className="mt-4 grid gap-4">
+      {extensions.map((ext) => (
+        <article key={ext.id} className="rounded-lg border border-slate-200 p-4">
+          <div className="flex items-start gap-3">
+            <ExtensionIcon ext={ext} size="h-12 w-12" />
+            <div className="min-w-0">
+              <h3 className="text-lg font-semibold">{ext.name}</h3>
+              <p className="mt-1 text-sm text-slate-500">{seatLine(ext)}</p>
+            </div>
+          </div>
+          {ext.description && <p className="mt-3 text-slate-700">{ext.description}</p>}
+          <div className="mt-3 grid gap-4 md:grid-cols-2">
+            <div>
+              <h4 className="font-semibold">User type</h4>
+              <p className="mt-1 text-sm text-slate-500">Included with</p>
+              <NameList items={ext.included_user_types} empty="No user type includes this extension." />
+              <p className="mt-2 text-sm text-slate-500">Can also be assigned to</p>
+              <NameList items={ext.eligible_user_types} empty={ext.requirements_known ? "No other user type." : "The portal did not list other user types."} />
+            </div>
+            <div>
+              <h4 className="font-semibold">Role</h4>
+              {ext.any_role ? (
+                <p className="mt-1 text-slate-700">Any role can hold this extension.</p>
+              ) : (
+                <NameList items={ext.roles} empty="No role includes the privileges this extension requires." />
+              )}
+              {ext.privileges.length > 0 && (
+                <>
+                  <p className="mt-2 text-sm text-slate-500">Privileges the role needs</p>
+                  <ul className="mt-1 list-disc pl-5 text-slate-700">
+                    {ext.privileges.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                </>
+              )}
+            </div>
+          </div>
+          {ext.note && <p className="mt-3 text-sm text-slate-600">{ext.note}</p>}
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function NameList({ items, empty }: { items: { id: string; name: string }[]; empty: string }) {
+  if (!items.length) return <p className="mt-1 text-slate-700">{empty}</p>;
+  return (
+    <ul className="mt-1 list-disc pl-5 text-slate-700">
+      {items.map((item) => <li key={item.id}>{item.name}</li>)}
+    </ul>
+  );
+}
+
+function seatLine(ext: PortalExtension) {
+  const parts = [];
+  if (ext.transferable) {
+    parts.push(ext.addon_total == null ? `${ext.addon_assigned} add-on assigned` : `${ext.addon_assigned} of ${ext.addon_total} add-on licenses assigned`);
+  }
+  if (ext.included_members) parts.push(`${ext.included_members} member${ext.included_members === 1 ? "" : "s"} have it with their user type`);
+  return parts.join(" · ") || "No license count reported.";
+}
+
+function UsersTab({ extensions, selectedId, onSelect }: { extensions: PortalExtension[]; selectedId: string; onSelect: (id: string) => void }) {
+  const [holders, setHolders] = useState<ExtensionHolder[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const paging = usePaged(holders, selectedId, PAGE);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    getExtensionUsers(selectedId, controller.signal)
+      .then((result) => setHolders(result.holders))
+      .catch((exc) => {
+        if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load members.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [selectedId]);
+
+  return (
+    <>
+      <ExtensionButtons extensions={extensions} selectedId={selectedId} onSelect={onSelect} />
+      {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
+      {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {!loading && !error && (
+        <div className="mt-4">
+          <h3 className="font-semibold">{holders.length} member{holders.length === 1 ? "" : "s"} {holders.length === 1 ? "has" : "have"} this extension</h3>
+          {holders.length === 0 ? (
+            <p className="mt-2 text-slate-500">No member has this extension.</p>
+          ) : (
+            <>
+              <MemberTable
+                rows={paging.slice}
+                extra={(person) => (
+                  <td className="pr-3">{person.has_addon ? "Add-on" : "Included with user type"}</td>
+                )}
+              />
+              <PageControls page={paging.page} pages={paging.pages} onPage={paging.setPage} />
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SwitchTab({
+  extensions,
+  selected,
+  onSelect,
+  onMoved,
+}: {
+  extensions: PortalExtension[];
+  selected: PortalExtension;
+  onSelect: (id: string) => void;
+  onMoved: (ext: PortalExtension) => void;
+}) {
+  const [holders, setHolders] = useState<ExtensionHolder[]>([]);
+  const [eligible, setEligible] = useState<Person[]>([]);
+  const [source, setSource] = useState("");
+  const [target, setTarget] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const left = usePaged(holders, selected.id, PAGE);
+  const right = usePaged(eligible, selected.id, PAGE);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    setNotice("");
+    setSource("");
+    setTarget("");
+    getExtensionUsers(selected.id, controller.signal)
+      .then((result) => {
+        setHolders(result.holders);
+        setEligible(result.eligible);
+      })
+      .catch((exc) => {
+        if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load members.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [selected.id]);
+
+  const sourcePerson = holders.find((item) => item.username === source) || null;
+  const targetPerson = eligible.find((item) => item.username === target) || null;
+  const canMove = Boolean(selected.transferable && sourcePerson?.has_addon && targetPerson && !pending);
+
+  async function onMove() {
+    if (!sourcePerson || !targetPerson) return;
+    setPending(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await transferExtension(selected.id, sourcePerson.username, targetPerson.username);
+      setHolders(result.holders);
+      setEligible(result.eligible);
+      onMoved(result.extension);
+      setSource("");
+      setTarget("");
+      setConfirming(false);
+      setNotice(result.message || `Moved ${selected.name}.`);
+    } catch (exc) {
+      setError(exc instanceof ApiError ? exc.message : "Could not move the extension.");
+      setConfirming(false);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <>
+      <ExtensionButtons extensions={extensions} selectedId={selected.id} onSelect={onSelect} />
+      {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
+      {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {notice && <p className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
+      {!loading && (
+        <>
+          <div className="mt-4 grid items-start gap-4 md:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 p-4">
+              <h3 className="font-semibold">Has this extension</h3>
+              <p className="mt-1 text-sm text-slate-500">{holders.length} member{holders.length === 1 ? "" : "s"}</p>
+              {holders.length === 0 ? (
+                <p className="mt-3 text-slate-500">No member has this extension.</p>
+              ) : (
+                <>
+                  <PickTable rows={left.slice} selected={source} onSelect={setSource} marker={(person) => person.has_addon ? "Add-on" : "Included with user type"} />
+                  <PageControls page={left.page} pages={left.pages} onPage={left.setPage} />
+                </>
+              )}
+            </div>
+            <div className="rounded-lg border border-slate-200 p-4">
+              <h3 className="font-semibold">Eligible to receive it</h3>
+              <p className="mt-1 text-sm text-slate-500">{eligible.length} member{eligible.length === 1 ? "" : "s"}</p>
+              {eligible.length === 0 ? (
+                <p className="mt-3 text-slate-500">
+                  {selected.transferable ? "No other member has a user type and role that can receive this extension." : "This extension cannot be assigned separately."}
+                </p>
+              ) : (
+                <>
+                  <PickTable rows={right.slice} selected={target} onSelect={setTarget} />
+                  <PageControls page={right.page} pages={right.pages} onPage={right.setPage} />
+                </>
+              )}
+            </div>
+          </div>
+          {selected.note && <p className="mt-3 text-sm text-slate-600">{selected.note}</p>}
+          {sourcePerson && !sourcePerson.has_addon && (
+            <p className="mt-3 text-sm text-slate-600">This member has the extension through their user type, so it cannot be moved.</p>
+          )}
+          <button type="button" className={`${buttonClass} mt-4`} disabled={!canMove} onClick={() => setConfirming(true)}>
+            Move extension
+          </button>
+        </>
+      )}
+      {confirming && sourcePerson && targetPerson && (
+        <ConfirmDialog
+          title="Move extension"
+          confirmLabel="Move extension"
+          pending={pending}
+          onConfirm={() => void onMove()}
+          onCancel={() => { if (!pending) setConfirming(false); }}
+        >
+          <p>
+            Move {selected.name} from <span className="font-mono">{sourcePerson.username}</span> to <span className="font-mono">{targetPerson.username}</span>?
+          </p>
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
+function MemberTable({ rows, extra }: { rows: ExtensionHolder[]; extra?: (person: ExtensionHolder) => ReactNode }) {
+  return (
+    <table className="mt-3 w-full text-left text-sm">
+      <thead className="text-slate-500">
+        <tr>
+          <th className="py-2 pr-3">Name</th>
+          <th className="pr-3">Username</th>
+          <th className="pr-3">User type</th>
+          <th className="pr-3">Role</th>
+          <th className="pr-3">License</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((person) => (
+          <tr key={person.username} className="border-t border-slate-100">
+            <td className="py-2 pr-3">{person.full_name || person.username}</td>
+            <td className="pr-3 font-mono">{person.username}</td>
+            <td className="pr-3">{person.user_type}</td>
+            <td className="pr-3">{person.role}</td>
+            {extra ? extra(person) : null}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function PickTable<T extends Person>({
+  rows,
+  selected,
+  onSelect,
+  marker,
+}: {
+  rows: T[];
+  selected: string;
+  onSelect: (username: string) => void;
+  marker?: (person: T) => string;
+}) {
+  return (
+    <table className="mt-3 w-full text-left text-sm">
+      <thead className="text-slate-500">
+        <tr>
+          <th className="py-2 pr-3">Name</th>
+          <th className="pr-3">Username</th>
+          <th className="pr-3">User type</th>
+          <th className="pr-3">Role</th>
+          {marker && <th className="pr-3">License</th>}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((person) => {
+          const active = person.username === selected;
+          return (
+            <tr key={person.username} className={`border-t border-slate-100 ${active ? "bg-sky-50" : ""}`}>
+              <td className="py-2 pr-3">
+                <button type="button" className="text-left font-semibold text-[#0079c1]" onClick={() => onSelect(person.username)}>
+                  {person.full_name || person.username}
+                </button>
+              </td>
+              <td className="pr-3 font-mono">{person.username}</td>
+              <td className="pr-3">{person.user_type}</td>
+              <td className="pr-3">{person.role}</td>
+              {marker && <td className="pr-3">{marker(person)}</td>}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}

@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, NavLink, Outlet, Route, Routes, useNavigate } 
 import { emptySession, getSession, signIn, signOut } from "./api";
 import type { Session } from "./types";
 import { CatalogPage } from "./pages/Catalog";
+import { ExtensionsPage } from "./pages/Extensions";
 import { ConnectionPage } from "./pages/Connection";
 import { MemberPage } from "./pages/Member";
 import { OwnershipPage } from "./pages/Ownership";
@@ -91,6 +92,9 @@ function Shell() {
                 <NavLink to="/types" className={link}>
                   Roles and types description
                 </NavLink>
+                <NavLink to="/extensions" className={link}>
+                  Extensions (add-ons)
+                </NavLink>
                 <NavLink to="/items" className={link}>
                   Change items ownership
                 </NavLink>
@@ -139,6 +143,7 @@ export function App() {
             <Route path="/search/groups" element={<RequireAuth><SearchPage key="groups" kind="groups" /></RequireAuth>} />
             <Route path="/users/:username" element={<RequireAuth manager><MemberPage /></RequireAuth>} />
             <Route path="/types" element={<RequireAuth manager><CatalogPage /></RequireAuth>} />
+            <Route path="/extensions" element={<RequireAuth manager><ExtensionsPage /></RequireAuth>} />
             <Route path="/items" element={<RequireAuth manager><OwnershipPage key="items" kind="items" /></RequireAuth>} />
             <Route path="/groups" element={<RequireAuth manager><OwnershipPage key="groups" kind="groups" /></RequireAuth>} />
             <Route path="*" element={<Navigate to="/" replace />} />

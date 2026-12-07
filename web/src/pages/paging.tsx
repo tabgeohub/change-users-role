@@ -2,13 +2,13 @@ import { useEffect, useState, type ReactNode } from "react";
 
 export const PAGE_SIZE = 20;
 
-export function usePaged<T>(items: T[], resetKey: string) {
+export function usePaged<T>(items: T[], resetKey: string, pageSize = PAGE_SIZE) {
   const [page, setPage] = useState(0);
-  const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const pages = Math.max(1, Math.ceil(items.length / pageSize));
 
   useEffect(() => {
     setPage(0);
-  }, [resetKey]);
+  }, [resetKey, pageSize]);
 
   const current = Math.min(page, pages - 1);
 
@@ -19,7 +19,7 @@ export function usePaged<T>(items: T[], resetKey: string) {
   return {
     page: current,
     pages,
-    slice: items.slice(current * PAGE_SIZE, current * PAGE_SIZE + PAGE_SIZE),
+    slice: items.slice(current * pageSize, current * pageSize + pageSize),
     setPage: go,
   };
 }

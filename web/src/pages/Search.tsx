@@ -4,10 +4,12 @@ import { ApiError, searchAll } from "../api";
 import { useSession } from "../App";
 import { buttonClass, inputClass } from "./Connection";
 import { Paged } from "./paging";
+import { formatDate } from "../dates";
+import { GroupTitles, sharingLabel } from "../GroupTitles";
 import type { ContentGroup, Person } from "../types";
 
 type Kind = "users" | "items" | "groups";
-type FoundItem = { id: string; title: string; type: string; owner: string };
+type FoundItem = { id: string; title: string; type: string; owner: string; created: number | null; modified: number | null; access: string; groups: string[] };
 
 const copy: Record<Kind, { title: string; text: string; placeholder: string; empty: string }> = {
   users: {
@@ -146,14 +148,18 @@ export function SearchPage({ kind }: { kind: Kind }) {
               {(rows) => (
                 <table className="mt-3 w-full text-left text-sm">
                   <thead className="text-slate-500">
-                    <tr><th className="py-2 pr-3">Title</th><th className="pr-3">Type</th><th>Owner</th></tr>
+                    <tr><th className="py-2 pr-3">Title</th><th className="pr-3">Type</th><th className="pr-3">Owner</th><th className="pr-3">Created</th><th className="pr-3">Last modified</th><th className="pr-3">Sharing</th><th>Groups</th></tr>
                   </thead>
                   <tbody>
                     {rows.map((item) => (
                       <tr key={item.id} className="border-t border-slate-100">
                         <td className="py-2 pr-3">{item.title}</td>
                         <td className="pr-3">{item.type || "—"}</td>
-                        <td className="font-mono">{item.owner || "—"}</td>
+                        <td className="pr-3 font-mono">{item.owner || "—"}</td>
+                        <td className="pr-3">{formatDate(item.created)}</td>
+                        <td className="pr-3">{formatDate(item.modified)}</td>
+                        <td className="pr-3">{sharingLabel(item.access)}</td>
+                        <td><GroupTitles groups={item.groups} /></td>
                       </tr>
                     ))}
                   </tbody>

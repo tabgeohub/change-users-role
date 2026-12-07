@@ -3,6 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { ApiError, searchUser } from "../api";
 import { useSession } from "../App";
 import { buttonClass, inputClass } from "./Connection";
+import { formatDate } from "../dates";
+import { GroupTitles, sharingLabel } from "../GroupTitles";
 import { Paged } from "./paging";
 import type { ContentGroup, ContentItem, Person } from "../types";
 
@@ -108,14 +110,18 @@ export function UsersPage() {
                 {(rows) => (
                   <table className="mt-3 w-full text-left text-sm">
                     <thead className="text-slate-500">
-                      <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th></tr>
+                      <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th><th>Created</th><th>Last modified</th><th>Sharing</th><th>Groups</th></tr>
                     </thead>
                     <tbody>
                       {rows.map((item) => (
                         <tr key={item.id} className="border-t border-slate-100">
                           <td className="py-2 pr-3">{item.title}</td>
                           <td className="pr-3">{item.type || "—"}</td>
-                          <td>{item.folder || "Root"}</td>
+                          <td className="pr-3">{item.folder || "Root"}</td>
+                          <td className="pr-3">{formatDate(item.created)}</td>
+                          <td className="pr-3">{formatDate(item.modified)}</td>
+                          <td className="pr-3">{sharingLabel(item.access)}</td>
+                          <td><GroupTitles groups={item.groups} /></td>
                         </tr>
                       ))}
                     </tbody>

@@ -1,10 +1,12 @@
 import type {
   ContentGroup,
   ContentItem,
+  ExtensionHolder,
   LicenseOption,
   MemberRecord,
   OwnershipResult,
   Person,
+  PortalExtension,
   Session,
 } from "./types";
 
@@ -76,7 +78,7 @@ export function searchAll(text: string, kind: "users" | "items" | "groups", sign
     query: string;
     kind: string;
     people: Person[];
-    items: { id: string; title: string; type: string; owner: string }[];
+    items: { id: string; title: string; type: string; owner: string; created: number | null; modified: number | null; access: string; groups: string[] }[];
     groups: ContentGroup[];
     truncated: boolean;
   }>(`/api/search?${query}`, { signal });
@@ -113,6 +115,29 @@ export function updateMember(username: string, userType: string, role: string) {
     `/api/members/${encodeURIComponent(username)}`,
     { method: "POST", body: JSON.stringify({ user_type: userType, role }) },
   );
+}
+
+export type ExtensionUsers = {
+  extension: PortalExtension;
+  holders: ExtensionHolder[];
+  eligible: Person[];
+  ok?: boolean;
+  message?: string;
+};
+
+export function getExtensions(signal?: AbortSignal) {
+  return request<{ extensions: PortalExtension[] }>("/api/extensions", { signal });
+}
+
+export function getExtensionUsers(extensionId: string, signal?: AbortSignal) {
+  return request<ExtensionUsers>(`/api/extensions/${encodeURIComponent(extensionId)}/users`, { signal });
+}
+
+export function transferExtension(extensionId: string, source: string, target: string) {
+  return request<ExtensionUsers>(`/api/extensions/${encodeURIComponent(extensionId)}/transfer`, {
+    method: "POST",
+    body: JSON.stringify({ source, target }),
+  });
 }
 
 export function getCatalog(signal?: AbortSignal) {

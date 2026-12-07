@@ -23,6 +23,10 @@ export type ContentItem = {
   title: string;
   type: string;
   folder: string;
+  created: number | null;
+  modified: number | null;
+  access: string;
+  groups: string[];
 };
 
 export type ContentGroup = {
@@ -48,6 +52,34 @@ export type LicenseOption = {
 export type MemberRecord = Person & {
   user_type_id: string;
   role_id: string;
+};
+
+export type NamedId = {
+  id: string;
+  name: string;
+};
+
+export type PortalExtension = {
+  id: string;
+  name: string;
+  description: string;
+  icon: string | null;
+  transferable: boolean;
+  addon_assigned: number;
+  addon_total: number | null;
+  addon_remaining: number | null;
+  included_members: number;
+  included_user_types: NamedId[];
+  eligible_user_types: NamedId[];
+  roles: NamedId[];
+  any_role: boolean;
+  privileges: string[];
+  note: string;
+  requirements_known: boolean;
+};
+
+export type ExtensionHolder = Person & {
+  has_addon: boolean;
 };
 
 export type OwnershipResult = {

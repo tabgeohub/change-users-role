@@ -1,11 +1,14 @@
 """ArcGIS organization dashboard: members, licenses, and ownership."""
 
+import concurrent.futures
+import json
 import os
 import re
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import Flask, Response, jsonify, request, send_from_directory, session
 from arcgis.gis import GIS
 
 app = Flask(__name__)
@@ -16,6 +19,9 @@ _gis_cache = {}
 _BACKGROUND_KEY = ("background",)
 _inventory_cache = {}
 _owned_cache = {}
+_extension_cache = {}
+_people_cache = {}
+_icon_cache = {}
 _INVENTORY_TTL = 300
 _OWNED_TTL = 45
 _DIST = Path(__file__).resolve().parent / "web" / "dist"
@@ -1041,8 +1047,13 @@ def search_items(gis, text):
                 "title": getattr(item, "title", None) or item_id,
                 "type": getattr(item, "type", None) or "",
                 "owner": getattr(item, "owner", None) or "",
+                "created": _item_millis(getattr(item, "created", None)),
+                "modified": _item_millis(getattr(item, "modified", None)),
+                "access": getattr(item, "access", None) or "",
+                "groups": [],
             }
         )
+    _attach_shared_groups(gis, rows)
     rows.sort(key=lambda row: (row["title"] or "").lower())
     return rows
 
@@ -1123,6 +1134,7 @@ def _forget_inventory():
     for key in list(_inventory_cache):
         if key[0] == portal and key[1] == account:
             _inventory_cache.pop(key, None)
+    _forget_extensions()
 
 
 def _content_pages(gis, owner, folder_id=None):
@@ -1147,6 +1159,24 @@ def _content_pages(gis, owner, folder_id=None):
             break
 
 
+def _item_millis(value):
+    """ArcGIS stores item times as milliseconds, or as a datetime on Item objects."""
+    if value is None or value == "":
+        return None
+    if hasattr(value, "timestamp"):
+        try:
+            return int(value.timestamp() * 1000)
+        except Exception:
+            return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 10_000_000_000:
+        number *= 1000
+    return number
+
+
 def _add_item(rows, seen, item, folder):
     if not isinstance(item, dict):
         return
@@ -1160,8 +1190,52 @@ def _add_item(rows, seen, item, folder):
             "title": item.get("title") or item_id,
             "type": item.get("type") or "",
             "folder": folder or "Root",
+            "created": _item_millis(item.get("created")),
+            "modified": _item_millis(item.get("modified")),
+            "access": item.get("access") or "",
+            "groups": [],
         }
     )
+
+
+def _shared_group_titles(gis, item_id):
+    """Titles of every group this item is shared with."""
+    response = gis._con.post(f"content/items/{item_id}/groups", {"f": "json"})
+    if not isinstance(response, dict) or response.get("error"):
+        return []
+    titles = []
+    seen = set()
+    for key in ("admin", "member", "other"):
+        for group in response.get(key) or []:
+            if isinstance(group, dict):
+                group_id = group.get("id") or ""
+                title = group.get("title") or group_id
+            else:
+                group_id = str(group)
+                title = group_id
+            if not title or group_id in seen or title in seen:
+                continue
+            seen.add(group_id or title)
+            titles.append(title)
+    titles.sort(key=str.lower)
+    return titles
+
+
+def _attach_shared_groups(gis, rows):
+    if not rows:
+        return
+
+    def titles(item_id):
+        try:
+            return _shared_group_titles(gis, item_id)
+        except Exception:
+            app.logger.warning("Group sharing lookup failed for %s", item_id, exc_info=True)
+            return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        found = list(pool.map(lambda row: titles(row["id"]), rows))
+    for row, groups in zip(rows, found):
+        row["groups"] = groups
 
 
 def list_owned_items(gis, username):
@@ -1198,9 +1272,13 @@ def list_owned_items(gis, username):
                             "id": getattr(item, "id", None),
                             "title": getattr(item, "title", None),
                             "type": getattr(item, "type", None),
+                            "created": getattr(item, "created", None),
+                            "modified": getattr(item, "modified", None),
+                            "access": getattr(item, "access", None),
                         },
                         "Root",
                     )
+        _attach_shared_groups(gis, rows)
         rows.sort(key=lambda row: (row["title"] or "").lower())
         return rows
 
@@ -1670,6 +1748,790 @@ def api_member_reassign(username):
         "items": owned_items,
         "groups": owned_groups,
     })
+
+
+# User types that can view and edit, so they can hold an editing user-type extension
+# when the portal does not send its own compatible-type list.
+_EDITING_TYPE_IDS = (
+    "editorUT",
+    "contributorUT",
+    "fieldWorkerUT",
+    "mobileWorkerUT",
+    "creatorUT",
+    "GISProfessionalBasicUT",
+    "GISProfessionalStdUT",
+    "GISProfessionalAdvUT",
+    "professionalUT",
+    "professionalPlusUT",
+    "IndoorsUserUT",
+)
+_PRO_CORE = {
+    "desktopbasicn",
+    "desktopstdn",
+    "desktopadvn",
+    "desktopbasic",
+    "desktopstd",
+    "desktopadv",
+}
+_TYPE_KEYS = ("compatibleUserTypes", "supportedUserTypes", "requiresUserTypes", "userTypes")
+_ROLE_KEYS = ("compatibleRoles", "supportedRoles", "requiresRoles")
+_PRIV_KEYS = ("privileges", "requiredPrivileges", "requiresPrivileges")
+
+
+def _forget_extensions():
+    portal = session.get("portal_url") or ""
+    _extension_cache.pop(portal, None)
+    _people_cache.pop(portal, None)
+    for key in list(_icon_cache):
+        if key[0] == portal:
+            _icon_cache.pop(key, None)
+
+
+def _plain(value):
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _norm(value):
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def _safe_id(value):
+    token = re.sub(r"[^A-Za-z0-9]+", "-", str(value or "")).strip("-")
+    return token or "extension"
+
+
+def _text(value):
+    text = re.sub(r"<[^>]+>", " ", str(value or ""))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _maybe_json(value):
+    if isinstance(value, str):
+        raw = value.strip()
+        if raw[:1] in "[{":
+            try:
+                return json.loads(raw)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return value
+    return value
+
+
+def _id_list(value):
+    value = _maybe_json(value)
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    found = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                found.append(item.strip())
+            elif isinstance(item, dict):
+                item_id = item.get("id") or item.get("userLicenseTypeId") or item.get("roleId") or ""
+                if item_id:
+                    found.append(str(item_id))
+    return found
+
+
+def _pull_ids(blob, keys):
+    if not isinstance(blob, dict):
+        return []
+    found = []
+    for key in keys:
+        if key in blob:
+            found.extend(_id_list(blob.get(key)))
+    props = _maybe_json(blob.get("properties"))
+    if isinstance(props, dict):
+        for key in keys:
+            if key in props:
+                found.extend(_id_list(props.get(key)))
+    return found
+
+
+def _privilege_parts(values):
+    codes = []
+    labels = []
+    for value in values:
+        if ":" in value and " " not in value:
+            codes.append(value)
+            labels.append(privilege_label(value))
+        else:
+            labels.append(value)
+    return _unique(codes), _unique(labels)
+
+
+def _extension_nodes(nodes):
+    found = []
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        children = node.get("extensions") if isinstance(node.get("extensions"), list) else []
+        if not children and node.get("isAppBundle") and isinstance(node.get("apps"), list):
+            children = node["apps"]
+        entitlements = node.get("entitlements") or []
+        if children and (node.get("isAppBundle") or not entitlements):
+            found.extend(_extension_nodes(children))
+            continue
+        if (node.get("title") or node.get("name") or entitlements):
+            found.append(node)
+    return found
+
+
+def _is_editing_extension(name, entitlement):
+    blob = _norm(name) + _norm(entitlement)
+    return any(part in blob for part in ("advancedediting", "advediting", "utilitynetwork", "parcelfabric", "tracenetwork"))
+
+
+def _is_pro_extension(listing_title, entitlement):
+    if "arcgispro" not in _norm(listing_title):
+        return False
+    return _norm(entitlement) not in _PRO_CORE
+
+
+def _keyword_text(listing):
+    keywords = listing.get("typeKeywords") or []
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    return " ".join(str(item) for item in keywords)
+
+
+def _keep_addon(listing, entitlement, spec_name):
+    blob = " ".join([
+        listing.get("title") or "",
+        listing.get("type") or "",
+        _keyword_text(listing),
+        entitlement,
+        spec_name,
+    ])
+    if "extension" in blob.lower():
+        return True
+    if _is_pro_extension(listing.get("title") or "", entitlement):
+        return True
+    return _is_editing_extension(listing.get("title") or "", entitlement) or _is_editing_extension(spec_name, entitlement)
+
+
+def _pretty_entitlement(key):
+    text = re.sub(r"N$", "", str(key or ""))
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text).replace("_", " ").strip()
+    return text[:1].upper() + text[1:] if text else "Extension"
+
+
+def _active_purchases(gis):
+    try:
+        res = gis._con.get("portals/self/purchases", {"status": "active"})
+    except Exception:
+        app.logger.warning("Could not read portal purchases", exc_info=True)
+        return []
+    if not isinstance(res, dict):
+        return []
+    now = time.time()
+    items = []
+    for key in ("purchases", "trials"):
+        for purchase in res.get(key) or []:
+            purchase = _plain(purchase)
+            if not isinstance(purchase, dict):
+                continue
+            end = (purchase.get("provision") or {}).get("endDate", -1)
+            end = _as_int(end)
+            if end is None or end < 0 or end / 1000 >= now:
+                items.append(purchase)
+    return items
+
+
+def _listing_assignments(gis, listing_id):
+    start = 1
+    seen = set()
+    rows = []
+    while start > 0 and start not in seen:
+        seen.add(start)
+        try:
+            res = gis._con.get(
+                f"content/listings/{listing_id}/userEntitlements",
+                {"start": start, "num": 100},
+            )
+        except Exception:
+            app.logger.warning("Could not read entitlements for %s", listing_id, exc_info=True)
+            break
+        if not isinstance(res, dict) or res.get("error"):
+            break
+        rows.extend(item for item in (res.get("userEntitlements") or []) if isinstance(item, dict))
+        start = _as_int(res.get("nextStart")) or -1
+    return rows
+
+
+def _new_extension_group():
+    return {
+        "names": [],
+        "description": "",
+        "entitlement": "",
+        "aliases": set(),
+        "listing_id": "",
+        "icon_item": "",
+        "icon_file": "",
+        "included": [],
+        "explicit_types": [],
+        "explicit_roles": [],
+        "privilege_codes": [],
+        "privilege_labels": [],
+        "total": None,
+        "pro": False,
+        "editing": False,
+        "transferable": False,
+    }
+
+
+def _remember_name(group, name):
+    name = _text(name)
+    if name and name not in group["names"]:
+        group["names"].append(name)
+
+
+def _remember_icon(group, item_id, thumbnail):
+    thumb = str(thumbnail or "").strip()
+    if thumb and not group["icon_file"]:
+        group["icon_file"] = thumb
+    if item_id and not group["icon_item"]:
+        group["icon_item"] = item_id
+
+
+def _absorb_requirements(group, blob):
+    group["explicit_types"] = _unique(group["explicit_types"] + _pull_ids(blob, _TYPE_KEYS))
+    group["explicit_roles"] = _unique(group["explicit_roles"] + _pull_ids(blob, _ROLE_KEYS))
+    codes, labels = _privilege_parts(_pull_ids(blob, _PRIV_KEYS))
+    group["privilege_codes"] = _unique(group["privilege_codes"] + codes)
+    group["privilege_labels"] = _unique(group["privilege_labels"] + labels)
+    if not group["description"]:
+        group["description"] = _text((blob or {}).get("description") or (blob or {}).get("snippet") or "")[:2000]
+
+
+def _find_group(groups, entitlement, title):
+    entitlement_key = (entitlement or "").lower()
+    title_key = _norm(title)
+    for group in groups.values():
+        if entitlement_key and entitlement_key in group["aliases"]:
+            return group
+        if title_key and title_key in group["aliases"]:
+            return group
+    return None
+
+
+def _build_extensions(gis):
+    try:
+        user_types, roles = license_inventory(gis, detailed=True)
+    except Exception:
+        app.logger.warning("Could not read user types for extensions", exc_info=True)
+        user_types, roles = [], []
+    try:
+        records = _license_records(gis)
+    except Exception:
+        app.logger.warning("Could not read license type records", exc_info=True)
+        records = []
+    type_names = {item["id"]: item["name"] for item in user_types}
+    type_names.update(FALLBACK_USER_TYPES)
+    org_type_ids = {item["id"] for item in user_types}
+    role_names = {item["id"]: item["name"] for item in roles}
+    role_names.update(BUILTIN_ROLES)
+    role_codes = {item["id"]: set(item.get("privilege_codes") or []) for item in roles}
+    pro_types = [
+        item["id"]
+        for item in user_types
+        if any("arcgis pro" in str(app_name).lower() for app_name in (item.get("included_apps") or []))
+    ]
+
+    groups = {}
+    for record in records:
+        type_id = record.get("id") or ""
+        for node in _extension_nodes(record.get("extensions")):
+            node = _plain(node)
+            entitlements = node.get("entitlements") or []
+            if isinstance(entitlements, str):
+                entitlements = [entitlements]
+            entitlements = [str(item) for item in entitlements if item]
+            title = node.get("title") or node.get("name") or (entitlements[0] if entitlements else "")
+            key = "ent:" + entitlements[0].lower() if entitlements else "name:" + _norm(title)
+            group = groups.get(key) or _new_extension_group()
+            groups[key] = group
+            _remember_name(group, title)
+            if entitlements and not group["entitlement"]:
+                group["entitlement"] = entitlements[0]
+            for entitlement in entitlements:
+                group["aliases"].add(entitlement.lower())
+            if title:
+                group["aliases"].add(_norm(title))
+            if type_id and type_id not in group["included"]:
+                group["included"].append(type_id)
+            _absorb_requirements(group, node)
+            _remember_icon(group, _item_id(node.get("id")), node.get("thumbnail") or node.get("thumbnailUrl"))
+            group["editing"] = group["editing"] or _is_editing_extension(title, group["entitlement"])
+
+    for purchase in _active_purchases(gis):
+        listing = purchase.get("listing") or {}
+        provision = purchase.get("provision") or {}
+        if not isinstance(listing, dict):
+            continue
+        entitlements = ((provision.get("orgEntitlements") or {}).get("entitlements") or {})
+        if not isinstance(entitlements, dict):
+            continue
+        listing_id = str(listing.get("itemId") or provision.get("itemId") or "")
+        for entitlement, spec in entitlements.items():
+            spec_name = ""
+            total = None
+            if isinstance(spec, dict):
+                spec_name = spec.get("name") or spec.get("title") or spec.get("label") or ""
+                total = _as_int(spec.get("num") if "num" in spec else spec.get("max"))
+            else:
+                total = _as_int(spec)
+            entitlement = str(entitlement)
+            if not _keep_addon(listing, entitlement, spec_name):
+                continue
+            group = _find_group(groups, entitlement, spec_name or listing.get("title") or "")
+            if group is None:
+                key = "ent:" + entitlement.lower()
+                group = _new_extension_group()
+                groups[key] = group
+            group["transferable"] = True
+            group["listing_id"] = listing_id or group["listing_id"]
+            if not group["entitlement"]:
+                group["entitlement"] = entitlement
+            group["aliases"].add(entitlement.lower())
+            _remember_name(group, spec_name)
+            if len(entitlements) == 1:
+                _remember_name(group, listing.get("title"))
+            else:
+                _remember_name(group, spec_name or _pretty_entitlement(entitlement))
+            if total is not None and total >= 0:
+                group["total"] = total
+            elif _as_int((provision.get("orgEntitlements") or {}).get("maxUsers")) not in (None, -1) and len(entitlements) == 1:
+                group["total"] = _as_int(provision["orgEntitlements"].get("maxUsers"))
+            _absorb_requirements(group, listing)
+            _absorb_requirements(group, provision)
+            _remember_icon(group, listing_id, listing.get("thumbnail") or listing.get("thumbnailUrl"))
+            group["pro"] = group["pro"] or _is_pro_extension(listing.get("title") or "", entitlement)
+            group["editing"] = group["editing"] or _is_editing_extension(spec_name or listing.get("title") or "", entitlement)
+            if listing.get("title"):
+                group["aliases"].add(_norm(listing.get("title") if len(entitlements) == 1 else spec_name))
+
+    listings = {}
+    extensions = []
+    used_ids = set()
+    for group in groups.values():
+        name = next((item for item in group["names"] if _norm(item) not in _PRO_CORE), "") or _pretty_entitlement(group["entitlement"])
+        if group["listing_id"] and group["listing_id"] not in listings:
+            listings[group["listing_id"]] = _listing_assignments(gis, group["listing_id"])
+        addon_assigned = 0
+        if group["listing_id"] and group["entitlement"]:
+            wanted = group["entitlement"].lower()
+            for row in listings[group["listing_id"]]:
+                raw = row.get("entitlements") or []
+                if isinstance(raw, str):
+                    raw = [raw]
+                if any(str(item).lower() == wanted for item in raw):
+                    addon_assigned += 1
+        included_ids = [type_id for type_id in group["included"] if type_id]
+        explicit_types = [type_id for type_id in group["explicit_types"] if type_id in org_type_ids]
+        if explicit_types:
+            compatible = _unique(explicit_types + included_ids)
+            requirements_known = True
+        elif group["pro"]:
+            compatible = _unique(pro_types + included_ids)
+            requirements_known = True
+        elif group["editing"]:
+            compatible = _unique([type_id for type_id in _EDITING_TYPE_IDS if type_id in org_type_ids] + included_ids)
+            requirements_known = True
+        else:
+            compatible = list(included_ids)
+            requirements_known = bool(compatible)
+        extra_ids = [type_id for type_id in compatible if type_id not in included_ids]
+        explicit_roles = [role_id for role_id in group["explicit_roles"] if role_id in role_names]
+        if explicit_roles:
+            role_ids = explicit_roles
+            any_role = False
+        elif group["privilege_codes"]:
+            required = set(group["privilege_codes"])
+            role_ids = [role["id"] for role in roles if required.issubset(role_codes.get(role["id"], set()))]
+            any_role = False
+        else:
+            role_ids = []
+            any_role = True
+        base = _safe_id(group["entitlement"] or name)
+        extension_id = base
+        suffix = 2
+        while extension_id in used_ids:
+            extension_id = f"{base}-{suffix}"
+            suffix += 1
+        used_ids.add(extension_id)
+        total = group["total"]
+        remaining = None if total is None else max(total - addon_assigned, 0)
+        included_members = sum(item.get("assigned") or 0 for item in user_types if item["id"] in included_ids)
+        transferable = bool(group["transferable"] and group["listing_id"] and group["entitlement"])
+        if not transferable:
+            note = "Included with the user type. This is not a separate add-on, so it cannot be moved from one member to another."
+        elif not requirements_known:
+            note = (
+                "The portal did not report which user types can hold this extension. "
+                "Members who are not Viewers are shown as eligible, and the portal accepts or rejects the move."
+            )
+        elif not compatible:
+            note = "No user type in this organization can hold this extension."
+        else:
+            note = ""
+        extensions.append({
+            "id": extension_id,
+            "name": name,
+            "description": group["description"],
+            "transferable": transferable,
+            "addon_assigned": addon_assigned,
+            "addon_total": total,
+            "addon_remaining": remaining,
+            "included_members": included_members,
+            "included_user_types": [{"id": type_id, "name": type_names.get(type_id, type_id)} for type_id in included_ids],
+            "eligible_user_types": [{"id": type_id, "name": type_names.get(type_id, type_id)} for type_id in extra_ids],
+            "roles": [{"id": role_id, "name": role_names.get(role_id, role_id)} for role_id in role_ids],
+            "any_role": any_role,
+            "privileges": group["privilege_labels"],
+            "note": note,
+            "requirements_known": requirements_known,
+            "listing_id": group["listing_id"],
+            "entitlement": group["entitlement"],
+            "included_ids": included_ids,
+            "compatible_ids": compatible,
+            "role_ids": role_ids,
+            "icon_item": group["icon_item"],
+            "icon_file": group["icon_file"] if group["icon_item"] or str(group["icon_file"]).startswith("http") else "",
+        })
+    extensions.sort(key=lambda item: item["name"].lower())
+    return {"extensions": extensions, "listings": listings}
+
+
+def _item_id(value):
+    text = str(value or "")
+    return text if re.fullmatch(r"[0-9a-fA-F]{32}", text) else ""
+
+
+def _cached_extensions(gis):
+    portal = session.get("portal_url") or ""
+    now = time.monotonic()
+    hit = _extension_cache.get(portal)
+    if hit and now - hit[0] < _OWNED_TTL:
+        return hit[1]
+    data = _build_extensions(gis)
+    _extension_cache[portal] = (now, data)
+    return data
+
+
+def _public_extension(item):
+    icon = f"/api/extensions/{item['id']}/icon" if item.get("icon_file") else None
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "description": item["description"],
+        "icon": icon,
+        "transferable": item["transferable"],
+        "addon_assigned": item["addon_assigned"],
+        "addon_total": item["addon_total"],
+        "addon_remaining": item["addon_remaining"],
+        "included_members": item["included_members"],
+        "included_user_types": item["included_user_types"],
+        "eligible_user_types": item["eligible_user_types"],
+        "roles": item["roles"],
+        "any_role": item["any_role"],
+        "privileges": item["privileges"],
+        "note": item["note"],
+        "requirements_known": item["requirements_known"],
+    }
+
+
+def _find_extension(gis, extension_id):
+    data = _cached_extensions(gis)
+    for item in data["extensions"]:
+        if item["id"] == extension_id:
+            return item, data
+    return None, data
+
+
+def _cached_people(gis):
+    portal = session.get("portal_url") or ""
+    now = time.monotonic()
+    hit = _people_cache.get(portal)
+    if hit and now - hit[0] < _OWNED_TTL:
+        return hit[1]
+    try:
+        user_types, roles = license_inventory(gis, detailed=False)
+    except Exception:
+        user_types, roles = [], []
+    type_names = {item["id"]: item["name"] for item in user_types}
+    type_names.update(FALLBACK_USER_TYPES)
+    role_names = {item["id"]: item["name"] for item in roles}
+    role_names.update(BUILTIN_ROLES)
+    try:
+        rows, _truncated = _user_pages(gis, "")
+    except Exception:
+        app.logger.warning("Could not list members for extensions", exc_info=True)
+        rows = []
+    people = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not row.get("userLicenseTypeId") and row.get("userType"):
+            row = {**row, "userLicenseTypeId": row.get("userType")}
+        person = _person_from_dict(row, type_names, role_names)
+        if not person or person["username"].lower() in seen:
+            continue
+        seen.add(person["username"].lower())
+        people.append(person)
+    people.sort(key=lambda item: (item.get("full_name") or item["username"]).lower())
+    _people_cache[portal] = (now, people)
+    return people
+
+
+def _row_entitlements(row):
+    raw = row.get("entitlements") or []
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",") if part.strip()]
+    return [str(item) for item in raw if item]
+
+
+def _extension_users(gis, extension_id):
+    ext, data = _find_extension(gis, extension_id)
+    if ext is None:
+        return None
+    people = _cached_people(gis)
+    listing_rows = data["listings"].get(ext["listing_id"], []) if ext.get("listing_id") else []
+    wanted = (ext.get("entitlement") or "").lower()
+    addon = {}
+    for row in listing_rows:
+        username = str(row.get("username") or "").strip()
+        if username and any(item.lower() == wanted for item in _row_entitlements(row)):
+            addon[username.lower()] = username
+    included_ids = set(ext["included_ids"])
+    compatible_ids = set(ext["compatible_ids"])
+    role_ids = set(ext["role_ids"])
+    holders = []
+    eligible = []
+    seen = set()
+    for person in people:
+        key = person["username"].lower()
+        seen.add(key)
+        has_addon = key in addon
+        has_included = person.get("user_type_id") in included_ids
+        if has_addon or has_included:
+            holders.append({**person, "has_addon": has_addon})
+            continue
+        if not ext["transferable"]:
+            continue
+        type_id = person.get("user_type_id") or ""
+        if ext["requirements_known"]:
+            type_ok = type_id in compatible_ids
+        else:
+            type_ok = not type_id or type_id.lower() not in VIEWER_TYPE_IDS
+        role_ok = ext["any_role"] or person.get("role_id") in role_ids
+        if type_ok and role_ok:
+            eligible.append(person)
+    for key, username in addon.items():
+        if key in seen:
+            continue
+        holders.append({
+            "id": username,
+            "username": username,
+            "full_name": "",
+            "user_type_id": "",
+            "user_type": "—",
+            "role_id": "",
+            "role": "—",
+            "has_addon": True,
+        })
+    holders.sort(key=lambda item: (item.get("full_name") or item["username"]).lower())
+    eligible.sort(key=lambda item: (item.get("full_name") or item["username"]).lower())
+    return {"extension": _public_extension(ext), "holders": holders, "eligible": eligible}
+
+
+def _set_entitlements(gis, listing_id, username, entitlements):
+    res = gis._con.post(
+        f"content/listings/{listing_id}/provisionUserEntitlements",
+        {
+            "userEntitlements": {"users": [username], "entitlements": list(entitlements)},
+            "suppressCustomerEmail": True,
+        },
+    )
+    if isinstance(res, dict) and res.get("success") is False:
+        raise RuntimeError("The portal rejected the license change.")
+    return res
+
+
+def _portal_message(exc):
+    text = str(exc).strip() or "The portal rejected the license change."
+    return text.split("\n")[0][:500]
+
+
+def _transfer_extension(gis, extension_id, source_name, target_name):
+    ext, _data = _find_extension(gis, extension_id)
+    if ext is None:
+        return None, ("No extension with that id.", 404)
+    if not ext["transferable"]:
+        return None, ("This extension is included with the user type and cannot be moved.", 400)
+    source_name = (source_name or "").strip()
+    target_name = (target_name or "").strip()
+    if not source_name or not target_name:
+        return None, ("Choose a member on each side.", 400)
+    if source_name.lower() == target_name.lower():
+        return None, ("Choose two different members.", 400)
+    current = _extension_users(gis, extension_id)
+    source = next((item for item in current["holders"] if item["username"].lower() == source_name.lower()), None)
+    target = next((item for item in current["eligible"] if item["username"].lower() == target_name.lower()), None)
+    if source is None or not source.get("has_addon"):
+        return None, ("The member on the left has this extension through a user type, so it cannot be moved.", 400)
+    if target is None:
+        return None, ("The member on the right cannot receive this extension.", 400)
+    listing_id = ext["listing_id"]
+    rows = _listing_assignments(gis, listing_id)
+    wanted = ext["entitlement"].lower()
+
+    def current_for(username):
+        for row in rows:
+            if str(row.get("username") or "").lower() == username.lower():
+                return _row_entitlements(row)
+        return []
+
+    source_ents = current_for(source["username"])
+    match = next((item for item in source_ents if item.lower() == wanted), None)
+    if match is None:
+        return None, ("That member does not have this add-on assigned.", 400)
+    target_ents = current_for(target["username"])
+    if any(item.lower() == wanted for item in target_ents):
+        return None, ("That member already has this add-on.", 400)
+    remaining = [item for item in source_ents if item != match]
+    try:
+        _set_entitlements(gis, listing_id, source["username"], remaining)
+    except Exception as exc:
+        return None, (f"Could not remove the extension. {_portal_message(exc)}", 502)
+    try:
+        _set_entitlements(gis, listing_id, target["username"], target_ents + [match])
+    except Exception as exc:
+        restored = True
+        try:
+            _set_entitlements(gis, listing_id, source["username"], source_ents)
+        except Exception:
+            restored = False
+            app.logger.warning("Could not restore %s after a failed extension move", source["username"], exc_info=True)
+        _forget_extensions()
+        if restored:
+            return None, (f"Could not assign the extension. It is still with {source['username']}. {_portal_message(exc)}", 502)
+        return None, (f"The extension was removed from {source['username']} and could not be assigned to {target['username']}. {_portal_message(exc)}", 502)
+    _forget_extensions()
+    payload = _extension_users(gis, extension_id)
+    payload["ok"] = True
+    payload["message"] = f"Moved {ext['name']} from {source['username']} to {target['username']}."
+    return payload, None
+
+
+def _extension_icon(gis, item):
+    thumb = item.get("icon_file") or ""
+    item_id = item.get("icon_item") or ""
+    if not thumb:
+        return None
+    if thumb.startswith("http://") or thumb.startswith("https://"):
+        urls = [thumb]
+    else:
+        relative = thumb.lstrip("/")
+        urls = []
+        if item_id:
+            root = gis._portal.resturl
+            urls.append(f"{root}content/items/{item_id}/info/{relative}")
+            urls.append(f"{root}content/listings/{item_id}/info/{relative}")
+    token = getattr(gis._con, "token", None)
+    for url in urls:
+        try:
+            resp = gis._con._session.get(url, params={"token": token} if token else None, timeout=30, stream=False)
+        except Exception:
+            app.logger.warning("Could not download extension icon %s", url, exc_info=True)
+            continue
+        content = resp.content or b""
+        kind = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if resp.status_code != 200 or not content:
+            continue
+        if kind.startswith("image/"):
+            return content, kind
+        if content.startswith(b"\x89PNG"):
+            return content, "image/png"
+        if content.startswith(b"\xff\xd8"):
+            return content, "image/jpeg"
+        if content.startswith(b"GIF8"):
+            return content, "image/gif"
+        if content[8:12] == b"WEBP":
+            return content, "image/webp"
+    return None
+
+
+@app.route("/api/extensions")
+def api_extensions():
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    try:
+        data = _cached_extensions(gis)
+    except Exception as exc:
+        return jsonify({"error": f"Could not load extensions. {exc}"}), 502
+    return jsonify({"extensions": [_public_extension(item) for item in data["extensions"]]})
+
+
+@app.route("/api/extensions/<extension_id>/users")
+def api_extension_users(extension_id):
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    try:
+        payload = _extension_users(gis, extension_id)
+    except Exception as exc:
+        return jsonify({"error": f"Could not load members for this extension. {exc}"}), 502
+    if payload is None:
+        return jsonify({"error": "No extension with that id."}), 404
+    return jsonify(payload)
+
+
+@app.route("/api/extensions/<extension_id>/transfer", methods=["POST"])
+def api_extension_transfer(extension_id):
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    body = _body()
+    try:
+        payload, failure = _transfer_extension(gis, extension_id, body.get("source"), body.get("target"))
+    except Exception as exc:
+        return jsonify({"error": f"Could not move the extension. {exc}"}), 502
+    if failure is not None:
+        message, status = failure
+        return jsonify({"error": message}), status
+    return jsonify(payload)
+
+
+@app.route("/api/extensions/<extension_id>/icon")
+def api_extension_icon(extension_id):
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    try:
+        item, _data = _find_extension(gis, extension_id)
+    except Exception as exc:
+        return jsonify({"error": f"Could not load extensions. {exc}"}), 502
+    if item is None:
+        return jsonify({"error": "No extension with that id."}), 404
+    portal = session.get("portal_url") or ""
+    cache_key = (portal, extension_id)
+    now = time.monotonic()
+    hit = _icon_cache.get(cache_key)
+    if hit and now - hit[0] < _OWNED_TTL:
+        content, kind = hit[1]
+    else:
+        loaded = _extension_icon(gis, item)
+        if loaded is None:
+            return jsonify({"error": "This extension has no icon."}), 404
+        content, kind = loaded
+        _icon_cache[cache_key] = (now, (content, kind))
+    return Response(content, mimetype=kind)
 
 
 @app.route("/api/catalog")

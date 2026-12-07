@@ -1,7 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
+import { ConfirmDialog } from "./Confirm";
 import { buttonClass, inputClass } from "./Connection";
+import { formatDate } from "../dates";
+import { GroupTitles, sharingLabel } from "../GroupTitles";
 import { Paged } from "./paging";
 import type { ContentGroup, ContentItem, LicenseOption, MemberRecord } from "../types";
 
@@ -23,6 +26,7 @@ export function MemberPage() {
   const [pending, setPending] = useState(false);
   const [targetUser, setTargetUser] = useState("");
   const [moving, setMoving] = useState(false);
+  const [confirmAssign, setConfirmAssign] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -97,12 +101,19 @@ export function MemberPage() {
   const blockers = decision.reasons;
   const reassign = decision.reassign;
 
-  async function onAssign() {
+  function askAssign() {
     const target = targetUser.trim();
     if (!target || reassign.length === 0) {
       setError("Enter the username that should receive them.");
       return;
     }
+    setError("");
+    setConfirmAssign(true);
+  }
+
+  async function onAssign() {
+    const target = targetUser.trim();
+    if (!target || reassign.length === 0) return;
     setMoving(true);
     setError("");
     setNotice("");
@@ -118,6 +129,7 @@ export function MemberPage() {
       setError(exc instanceof ApiError ? exc.message : "Could not assign them.");
     } finally {
       setMoving(false);
+      setConfirmAssign(false);
     }
   }
 
@@ -198,13 +210,13 @@ export function MemberPage() {
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();
-                          void onAssign();
+                          askAssign();
                         }
                       }}
                       className={inputClass}
                     />
                   </label>
-                  <button type="button" disabled={moving || !targetUser.trim()} onClick={() => void onAssign()} className={buttonClass}>
+                  <button type="button" disabled={moving || !targetUser.trim()} onClick={askAssign} className={buttonClass}>
                     {moving ? "Assigning…" : assignLabel(reassign)}
                   </button>
                 </div>
@@ -226,14 +238,18 @@ export function MemberPage() {
                     <div className="mt-2 overflow-x-auto">
                       <table className="w-full text-left text-sm">
                         <thead className="text-slate-500">
-                          <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th></tr>
+                          <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th><th>Created</th><th>Last modified</th><th>Sharing</th><th>Groups</th></tr>
                         </thead>
                         <tbody>
                           {rows.map((item) => (
                             <tr key={item.id} className="border-t border-slate-100">
                               <td className="py-2 pr-3">{item.title}</td>
                               <td className="pr-3">{item.type || "—"}</td>
-                              <td>{item.folder || "Root"}</td>
+                              <td className="pr-3">{item.folder || "Root"}</td>
+                              <td className="pr-3">{formatDate(item.created)}</td>
+                              <td className="pr-3">{formatDate(item.modified)}</td>
+                              <td className="pr-3">{sharingLabel(item.access)}</td>
+                              <td><GroupTitles groups={item.groups} /></td>
                             </tr>
                           ))}
                         </tbody>
@@ -266,8 +282,29 @@ export function MemberPage() {
           </div>
         )}
       </section>
+      {confirmAssign && (
+        <ConfirmDialog
+          title="Assign to a new user"
+          confirmLabel={assignLabel(reassign)}
+          pending={moving}
+          onConfirm={() => void onAssign()}
+          onCancel={() => { if (!moving) setConfirmAssign(false); }}
+        >
+          <p>
+            Assign {assignSummary(reassign, itemCount, groupCount)} from <span className="font-mono">{member.username}</span> to <span className="font-mono">{targetUser.trim()}</span>?
+          </p>
+        </ConfirmDialog>
+      )}
     </>
   );
+}
+
+function assignSummary(kinds: ("items" | "groups")[], itemCount: number, groupCount: number) {
+  const parts: string[] = [];
+  if (kinds.includes("items")) parts.push(`${itemCount} item${itemCount === 1 ? "" : "s"}`);
+  if (kinds.includes("groups")) parts.push(`${groupCount} group${groupCount === 1 ? "" : "s"}`);
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return parts[0] || "them";
 }
 
 function assignLabel(kinds: ("items" | "groups")[]) {

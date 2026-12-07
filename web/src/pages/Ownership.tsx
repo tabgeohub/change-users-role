@@ -1,7 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ApiError, getOwnership, moveOwnership } from "../api";
+import { ConfirmDialog } from "./Confirm";
 import { buttonClass, inputClass } from "./Connection";
+import { formatDate } from "../dates";
+import { GroupTitles, sharingLabel } from "../GroupTitles";
 import { Paged } from "./paging";
 import type { ContentItem, OwnershipResult } from "../types";
 
@@ -18,6 +21,7 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [confirmMove, setConfirmMove] = useState(false);
 
   useEffect(() => {
     setOldUser(owner);
@@ -52,8 +56,13 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
     setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
   }
 
-  async function onMove(event: FormEvent) {
+  function askMove(event: FormEvent) {
     event.preventDefault();
+    if (selected.length === 0) return;
+    setConfirmMove(true);
+  }
+
+  async function onMove() {
     setPending(true);
     setError("");
     setNotice("");
@@ -67,6 +76,7 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
       setError(exc instanceof ApiError ? exc.message : "Could not move the selection.");
     } finally {
       setPending(false);
+      setConfirmMove(false);
     }
   }
 
@@ -103,7 +113,7 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
           </p>
           <p className="mt-1 text-slate-500">{records.length} {noun}{records.length === 1 ? "" : "s"}</p>
           {records.length ? (
-            <form onSubmit={onMove} className="mt-3">
+            <form onSubmit={askMove} className="mt-3">
               <Paged<ContentItem | { id: string; title: string }> items={records} resetKey={`${kind}:${owner}:${target}`}>
                 {(rows) => {
                   const pageIds = rows.map((record) => record.id);
@@ -122,7 +132,7 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
                               />
                             </th>
                             <th>Title</th>
-                            {kind === "items" && <><th>Type</th><th>Folder</th></>}
+                            {kind === "items" && <><th>Type</th><th>Folder</th><th>Created</th><th>Last modified</th><th>Sharing</th><th>Groups</th></>}
                           </tr>
                         </thead>
                         <tbody>
@@ -135,7 +145,11 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
                               {kind === "items" && (
                                 <>
                                   <td className="pr-3">{(record as ContentItem).type || "—"}</td>
-                                  <td>{(record as ContentItem).folder || "Root"}</td>
+                                  <td className="pr-3">{(record as ContentItem).folder || "Root"}</td>
+                                  <td className="pr-3">{formatDate((record as ContentItem).created)}</td>
+                                  <td className="pr-3">{formatDate((record as ContentItem).modified)}</td>
+                                  <td className="pr-3">{sharingLabel((record as ContentItem).access)}</td>
+                                  <td><GroupTitles groups={(record as ContentItem).groups} /></td>
                                 </>
                               )}
                             </tr>
@@ -154,6 +168,19 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
             <p className="mt-3 text-slate-500">This member has no {noun}s to move.</p>
           )}
         </section>
+      )}
+      {confirmMove && result?.owner && result.target && (
+        <ConfirmDialog
+          title={`Move ${noun}s`}
+          confirmLabel={`Move selected ${noun}s`}
+          pending={pending}
+          onConfirm={() => void onMove()}
+          onCancel={() => { if (!pending) setConfirmMove(false); }}
+        >
+          <p>
+            Move {selected.length} {noun}{selected.length === 1 ? "" : "s"} from <span className="font-mono">{result.owner.username}</span> to <span className="font-mono">{result.target.username}</span>?
+          </p>
+        </ConfirmDialog>
       )}
     </>
   );
