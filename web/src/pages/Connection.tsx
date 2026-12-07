@@ -4,10 +4,17 @@ import { ApiError } from "../api";
 import { useSession } from "../App";
 import type { Session } from "../types";
 
+const portalUrls = [
+  "https://ont-age.intranet.rijkswaterstaat.nl/portal",
+  "https://tst-age.intranet.rijkswaterstaat.nl/portal",
+  "https://acc-age.intranet.rijkswaterstaat.nl/portal",
+  "https://age.intranet.rijkswaterstaat.nl/portal",
+];
+
 export function ConnectionPage({ signIn }: { signIn: (portal: string, username: string, password: string) => Promise<Session> }) {
   const { session, setSession } = useSession();
   const navigate = useNavigate();
-  const [portalUrl, setPortalUrl] = useState("https://www.arcgis.com");
+  const [portalUrl, setPortalUrl] = useState(portalUrls[0]);
   const [username, setUsername] = useState(session.account);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -50,7 +57,11 @@ export function ConnectionPage({ signIn }: { signIn: (portal: string, username: 
         </p>
         <form onSubmit={onSubmit} className="mt-4 grid gap-3">
           <Field label="Portal URL">
-            <input required type="url" value={portalUrl} onChange={(event) => setPortalUrl(event.target.value)} className={inputClass} />
+            <select required value={portalUrl} onChange={(event) => setPortalUrl(event.target.value)} className={inputClass}>
+              {portalUrls.map((url) => (
+                <option key={url} value={url}>{url}</option>
+              ))}
+            </select>
           </Field>
           <Field label="Username">
             <input required value={username} autoComplete="username" onChange={(event) => setUsername(event.target.value)} className={inputClass} />
