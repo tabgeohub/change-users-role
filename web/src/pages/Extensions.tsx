@@ -102,7 +102,10 @@ function ExtensionButtons({ extensions, selectedId, onSelect }: { extensions: Po
             className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${active ? "border-[#0079c1] bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
           >
             <ExtensionIcon ext={ext} />
-            <span className="font-semibold">{ext.name}</span>
+            <span>
+              <span className="block font-semibold">{ext.name}</span>
+              <span className="block text-xs font-normal text-slate-500">{remainingLabel(ext)}</span>
+            </span>
           </button>
         );
       })}
@@ -114,42 +117,49 @@ function InfoTab({ extensions }: { extensions: PortalExtension[] }) {
   return (
     <div className="mt-4 grid gap-4">
       {extensions.map((ext) => (
-        <article key={ext.id} className="rounded-lg border border-slate-200 p-4">
-          <div className="flex items-start gap-3">
-            <ExtensionIcon ext={ext} size="h-12 w-12" />
-            <div className="min-w-0">
-              <h3 className="text-lg font-semibold">{ext.name}</h3>
-              <p className="mt-1 text-sm text-slate-500">{seatLine(ext)}</p>
+        <details key={ext.id} className="group rounded-lg border border-slate-200">
+          <summary className="flex cursor-pointer items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
+            <span className="flex min-w-0 items-center gap-3">
+              <ExtensionIcon ext={ext} size="h-12 w-12" />
+              <span className="min-w-0">
+                <span className="block text-lg font-semibold">{ext.name}</span>
+                <span className="mt-1 block text-sm font-normal text-slate-500">{remainingLabel(ext)}</span>
+              </span>
+            </span>
+            <svg className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.17l3.71-3.94a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06z" clipRule="evenodd" />
+            </svg>
+          </summary>
+          <div className="px-4 pb-4">
+            {ext.description && <p className="text-slate-700">{ext.description}</p>}
+            <div className="mt-3 grid gap-4 md:grid-cols-2">
+              <div>
+                <h4 className="font-semibold">User type</h4>
+                <p className="mt-1 text-sm text-slate-500">Included with</p>
+                <NameList items={ext.included_user_types} empty="No user type includes this extension." />
+                <p className="mt-2 text-sm text-slate-500">Can also be assigned to</p>
+                <NameList items={ext.eligible_user_types} empty={ext.requirements_known ? "No other user type." : "The portal did not list other user types."} />
+              </div>
+              <div>
+                <h4 className="font-semibold">Role</h4>
+                {ext.any_role ? (
+                  <p className="mt-1 text-slate-700">Any role can hold this extension.</p>
+                ) : (
+                  <NameList items={ext.roles} empty="No role includes the privileges this extension requires." />
+                )}
+                {ext.privileges.length > 0 && (
+                  <>
+                    <p className="mt-2 text-sm text-slate-500">Privileges the role needs</p>
+                    <ul className="mt-1 list-disc pl-5 text-slate-700">
+                      {ext.privileges.map((item) => <li key={item}>{item}</li>)}
+                    </ul>
+                  </>
+                )}
+              </div>
             </div>
+            {ext.note && <p className="mt-3 text-sm text-slate-600">{ext.note}</p>}
           </div>
-          {ext.description && <p className="mt-3 text-slate-700">{ext.description}</p>}
-          <div className="mt-3 grid gap-4 md:grid-cols-2">
-            <div>
-              <h4 className="font-semibold">User type</h4>
-              <p className="mt-1 text-sm text-slate-500">Included with</p>
-              <NameList items={ext.included_user_types} empty="No user type includes this extension." />
-              <p className="mt-2 text-sm text-slate-500">Can also be assigned to</p>
-              <NameList items={ext.eligible_user_types} empty={ext.requirements_known ? "No other user type." : "The portal did not list other user types."} />
-            </div>
-            <div>
-              <h4 className="font-semibold">Role</h4>
-              {ext.any_role ? (
-                <p className="mt-1 text-slate-700">Any role can hold this extension.</p>
-              ) : (
-                <NameList items={ext.roles} empty="No role includes the privileges this extension requires." />
-              )}
-              {ext.privileges.length > 0 && (
-                <>
-                  <p className="mt-2 text-sm text-slate-500">Privileges the role needs</p>
-                  <ul className="mt-1 list-disc pl-5 text-slate-700">
-                    {ext.privileges.map((item) => <li key={item}>{item}</li>)}
-                  </ul>
-                </>
-              )}
-            </div>
-          </div>
-          {ext.note && <p className="mt-3 text-sm text-slate-600">{ext.note}</p>}
-        </article>
+        </details>
       ))}
     </div>
   );
@@ -164,13 +174,14 @@ function NameList({ items, empty }: { items: { id: string; name: string }[]; emp
   );
 }
 
-function seatLine(ext: PortalExtension) {
-  const parts = [];
-  if (ext.transferable) {
-    parts.push(ext.addon_total == null ? `${ext.addon_assigned} add-on assigned` : `${ext.addon_assigned} of ${ext.addon_total} add-on licenses assigned`);
+function remainingLabel(ext: PortalExtension) {
+  if (ext.unlimited) return "Unlimited licenses";
+  if (ext.addon_remaining != null) {
+    const assigned = ext.addon_total == null ? `${ext.addon_assigned} assigned` : `${ext.addon_assigned} of ${ext.addon_total} assigned`;
+    return `${ext.addon_remaining} remaining · ${assigned}`;
   }
-  if (ext.included_members) parts.push(`${ext.included_members} member${ext.included_members === 1 ? "" : "s"} have it with their user type`);
-  return parts.join(" · ") || "No license count reported.";
+  if (ext.included_members) return `${ext.included_members} member${ext.included_members === 1 ? "" : "s"} have it with their user type`;
+  return "No separate licenses";
 }
 
 function UsersTab({ extensions, selectedId, onSelect }: { extensions: PortalExtension[]; selectedId: string; onSelect: (id: string) => void }) {

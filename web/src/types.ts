@@ -68,6 +68,7 @@ export type PortalExtension = {
   addon_assigned: number;
   addon_total: number | null;
   addon_remaining: number | null;
+  unlimited: boolean;
   included_members: number;
   included_user_types: NamedId[];
   eligible_user_types: NamedId[];

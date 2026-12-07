@@ -1977,6 +1977,7 @@ def _new_extension_group():
         "privilege_codes": [],
         "privilege_labels": [],
         "total": None,
+        "unlimited": False,
         "pro": False,
         "editing": False,
         "transferable": False,
@@ -2102,10 +2103,16 @@ def _build_extensions(gis):
                 _remember_name(group, listing.get("title"))
             else:
                 _remember_name(group, spec_name or _pretty_entitlement(entitlement))
-            if total is not None and total >= 0:
+            if total is not None and total < 0:
+                group["unlimited"] = True
+            elif total is not None:
                 group["total"] = total
-            elif _as_int((provision.get("orgEntitlements") or {}).get("maxUsers")) not in (None, -1) and len(entitlements) == 1:
-                group["total"] = _as_int(provision["orgEntitlements"].get("maxUsers"))
+            elif len(entitlements) == 1:
+                max_users = _as_int((provision.get("orgEntitlements") or {}).get("maxUsers"))
+                if max_users is not None and max_users < 0:
+                    group["unlimited"] = True
+                elif max_users is not None:
+                    group["total"] = max_users
             _absorb_requirements(group, listing)
             _absorb_requirements(group, provision)
             _remember_icon(group, listing_id, listing.get("thumbnail") or listing.get("thumbnailUrl"))
@@ -2186,6 +2193,7 @@ def _build_extensions(gis):
             "addon_assigned": addon_assigned,
             "addon_total": total,
             "addon_remaining": remaining,
+            "unlimited": bool(group["unlimited"] and total is None),
             "included_members": included_members,
             "included_user_types": [{"id": type_id, "name": type_names.get(type_id, type_id)} for type_id in included_ids],
             "eligible_user_types": [{"id": type_id, "name": type_names.get(type_id, type_id)} for type_id in extra_ids],
@@ -2233,6 +2241,7 @@ def _public_extension(item):
         "addon_assigned": item["addon_assigned"],
         "addon_total": item["addon_total"],
         "addon_remaining": item["addon_remaining"],
+        "unlimited": item["unlimited"],
         "included_members": item["included_members"],
         "included_user_types": item["included_user_types"],
         "eligible_user_types": item["eligible_user_types"],
