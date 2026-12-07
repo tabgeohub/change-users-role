@@ -1,3 +1,4 @@
+import { Table } from "../Table";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ApiError, searchUser } from "../api";
@@ -72,9 +73,10 @@ export function UsersPage() {
   return (
     <>
       <SearchPanel title="Find a user" text="Search one member, then open the items and groups they own." draft={draft} onDraft={setDraft} onSubmit={onSubmit} />
-      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {!q && <div className="empty-state"><h3>Start with a member</h3><p>Search by name, username, ID, user type, or role to find members in your organization.</p></div>}
+      {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {loading && <p className="text-slate-500">Searching…</p>}
-      {!loading && searched && people.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No members match {q || username}.</p>}
+      {!loading && searched && people.length === 0 && <p className="panel text-slate-500">No members match {q || username}.</p>}
       {truncated && <p className="text-sm text-slate-500">Showing the first {people.length} matches. Refine the search to narrow the list.</p>}
       {!loading && showChoices && (
         <PeopleTable
@@ -88,10 +90,10 @@ export function UsersPage() {
         <>
           {people.length > 1 && (
             <p>
-              <button type="button" className="text-[#0079c1]" onClick={() => setParams({ q })}>Back to {people.length} matches</button>
+              <button type="button" className="text-accent" onClick={() => setParams({ q })}>Back to {people.length} matches</button>
             </p>
           )}
-          <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <section className="panel">
             <h2 className="text-xl font-semibold">{person.full_name || person.username}</h2>
             <p className="mt-1 font-mono text-sm text-slate-500">{person.username}{person.id && person.id !== person.username ? ` · ${person.id}` : ""}</p>
             <p className="mt-3 flex flex-wrap gap-2">
@@ -100,7 +102,7 @@ export function UsersPage() {
             </p>
             {session.can_manage && (
               <p className="mt-3">
-                <Link className="text-[#0079c1]" to={`/users/${encodeURIComponent(person.username)}`}>Change type or role</Link>
+                <Link className="text-accent" to={`/users/${encodeURIComponent(person.username)}`}>Change type or role</Link>
               </p>
             )}
           </section>
@@ -108,7 +110,7 @@ export function UsersPage() {
             <RecordCard title="Items" count={items.length} noun="item" empty="This member owns no items.">
               <Paged items={items} resetKey={person.username}>
                 {(rows) => (
-                  <table className="mt-3 w-full text-left text-sm">
+                  <Table className="mt-3 w-full text-left text-sm">
                     <thead className="text-slate-500">
                       <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th><th>Created</th><th>Last modified</th><th>Sharing</th><th>Groups</th></tr>
                     </thead>
@@ -125,21 +127,21 @@ export function UsersPage() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </Table>
                 )}
               </Paged>
             </RecordCard>
             <RecordCard title="Groups" count={groups.length} noun="group" empty="This member owns no groups.">
               <Paged items={groups} resetKey={person.username}>
                 {(rows) => (
-                  <table className="mt-3 w-full text-left text-sm">
+                  <Table className="mt-3 w-full text-left text-sm">
                     <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
                     <tbody>
                       {rows.map((group) => (
                         <tr key={group.id} className="border-t border-slate-100"><td className="py-2">{group.title}</td></tr>
                       ))}
                     </tbody>
-                  </table>
+                  </Table>
                 )}
               </Paged>
             </RecordCard>
@@ -200,9 +202,10 @@ export function ManyUsersPage() {
   return (
     <>
       <SearchPanel title="Find users" text="Search returns every matching member." draft={draft} onDraft={setDraft} onSubmit={onSubmit} />
-      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {!q && <div className="empty-state"><h3>Start with a member</h3><p>Search by name, username, ID, user type, or role to find members in your organization.</p></div>}
+      {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {loading && <p className="text-slate-500">Searching…</p>}
-      {!loading && searched && people.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No members match {q}.</p>}
+      {!loading && searched && people.length === 0 && <p className="panel text-slate-500">No members match {q}.</p>}
       {truncated && <p className="text-sm text-slate-500">Showing the first {people.length} matches. Refine the search to narrow the list.</p>}
       {!loading && people.length > 0 && <PeopleTable people={people} resetKey={q} canManage={session.can_manage} />}
     </>
@@ -217,11 +220,11 @@ function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
   onSubmit: (event: FormEvent) => void;
 }) {
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5">
+    <section className="panel">
       <h2 className="text-xl font-semibold">{title}</h2>
       <p className="mt-2 text-slate-500">{text}</p>
       <form onSubmit={onSubmit} className="mt-4 flex flex-wrap items-end gap-3">
-        <label className="grid min-w-64 flex-1 gap-1 text-sm font-semibold">
+        <label className="grid min-w-0 basis-64 flex-1 gap-1 text-sm font-semibold">
           Search
           <input required value={draft} placeholder={searchHint} onChange={(event) => onDraft(event.target.value)} className={inputClass} />
         </label>
@@ -233,11 +236,11 @@ function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
 
 function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person[]; resetKey: string; canManage: boolean; onChoose?: (person: Person) => void }) {
   return (
-    <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-5">
+    <section className="overflow-x-auto panel">
       <h2 className="text-xl font-semibold">{people.length} member{people.length === 1 ? "" : "s"}</h2>
       <Paged items={people} resetKey={resetKey}>
         {(rows) => (
-          <table className="mt-3 w-full text-left text-sm">
+          <Table className="mt-3 w-full text-left text-sm">
             <thead className="text-slate-500">
               <tr>
                 <th className="py-2 pr-3">Name</th>
@@ -253,7 +256,7 @@ function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person
                 <tr key={person.username} className="border-t border-slate-100">
                   <td className="py-2 pr-3">
                     {onChoose ? (
-                      <button type="button" className="text-left text-[#0079c1]" onClick={() => onChoose(person)}>{person.full_name || person.username}</button>
+                      <button type="button" className="text-left text-accent" onClick={() => onChoose(person)}>{person.full_name || person.username}</button>
                     ) : (
                       person.full_name || person.username
                     )}
@@ -264,13 +267,13 @@ function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person
                   <td className="pr-3">{person.role}</td>
                   {canManage && (
                     <td className="py-2 text-right">
-                      <Link className="text-[#0079c1]" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
+                      <Link className="text-accent" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
                     </td>
                   )}
                 </tr>
               ))}
             </tbody>
-          </table>
+          </Table>
         )}
       </Paged>
     </section>
@@ -279,7 +282,7 @@ function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person
 
 function RecordCard({ title, count, noun, empty, children }: { title: string; count: number; noun: string; empty: string; children: ReactNode }) {
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5">
+    <section className="panel">
       <h2 className="text-xl font-semibold">{title}</h2>
       <p className="mt-1 text-slate-500">{count} {noun}{count === 1 ? "" : "s"}</p>
       {count ? children : <p className="mt-3 text-slate-500">{empty}</p>}

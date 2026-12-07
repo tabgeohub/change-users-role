@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { BrowserRouter, Navigate, NavLink, Outlet, Route, Routes, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, NavLink, Outlet, Route, Routes, useNavigate, useLocation } from "react-router-dom";
 import { emptySession, getSession, signIn, signOut } from "./api";
 import type { Session } from "./types";
 import { CatalogPage } from "./pages/Catalog";
@@ -30,78 +30,59 @@ function RequireAuth({ manager, children }: { manager?: boolean; children: React
   return children;
 }
 
+const navigation = [
+  { label: "Workspace", items: [["/", "Connection", "connection"], ["/users/many", "Find users", "users"], ["/search/items", "Search items", "items"], ["/search/groups", "Search groups", "groups"]] },
+  { label: "Administration", items: [["/types", "Roles & user types", "roles"], ["/extensions", "Extensions & licenses", "extensions"], ["/items", "Item ownership", "transfer"], ["/groups", "Group ownership", "transfer"]] },
+];
+
+function NavIcon({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    connection: "M8 3v4m8-4v4M6 7h12v3a6 6 0 0 1-12 0V7m6 9v5",
+    users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m18 0v-2a4 4 0 0 0-3-3.87M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8m8 .13a4 4 0 0 1 0 7.75",
+    items: "M3 7h7l2 2h9v11H3V7m0 0V4h7l2 3",
+    groups: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    roles: "m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3m-4 9 3 3 5-6",
+    extensions: "M4 4h6V2h4v2h6v6h2v4h-2v6h-6v2h-4v-2H4v-6H2v-4h2z",
+    transfer: "M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4",
+  };
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] || paths.items} /></svg>;
+}
+
 function Shell() {
   const { session, setSession } = useSession();
   const navigate = useNavigate();
-  const link = ({ isActive }: { isActive: boolean }) =>
-    `block rounded-md px-3 py-2 text-sm font-semibold whitespace-nowrap ${isActive ? "bg-sky-50 text-[#0079c1]" : "text-slate-600 hover:bg-slate-50"}`;
+  const { pathname } = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const current = navigation.flatMap(group => group.items).find(item => item[0] === pathname)?.[1] || "Member details";
+  useEffect(() => { setMenuOpen(false); document.title = `${current} · ArcGIS Workspace`; }, [pathname, current]);
 
   async function onSignOut() {
+    setSigningOut(true);
     setSession(await signOut().catch(() => emptySession));
+    setSigningOut(false);
     navigate("/");
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
-      <header className="bg-[#0079c1] text-white">
-        <div className="flex items-center justify-between gap-4 px-5 py-5">
-          <div>
-            <p className="text-xs font-semibold tracking-[0.14em] text-white/80">ARCGIS</p>
-            <h1 className="text-2xl font-semibold">{session.organization || "Dashboard"}</h1>
-          </div>
-          {session.signed_in && (
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="rounded border border-white/75 px-3 py-1.5 text-sm font-semibold hover:bg-white/10"
-            >
-              Sign out
-            </button>
-          )}
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      <aside className="sidebar">
+        <div className="brand"><span className="brand-mark"><NavIcon name="groups" /></span><div>ArcGIS<span>Organization workspace</span></div>
+          <button className="mobile-toggle" aria-label="Toggle navigation" aria-expanded={menuOpen} aria-controls="workspace-nav" onClick={() => setMenuOpen(!menuOpen)}>Menu</button>
         </div>
-      </header>
-      <div className="flex min-h-[calc(100vh-5.5rem)] flex-col md:flex-row">
-        <aside className="w-full shrink-0 border-b border-slate-200 bg-white md:w-64 md:border-r md:border-b-0">
-          <nav className="flex gap-1 overflow-x-auto p-3 md:flex-col">
-            {(!session.signed_in || session.can_manage) && (
-              <NavLink to="/" end className={link}>
-                Connection
-              </NavLink>
-            )}
-            {session.signed_in && (
-              <>
-                <NavLink to="/users/many" className={link}>
-                  Find users
-                </NavLink>
-                <NavLink to="/search/items" className={link}>
-                  Search items
-                </NavLink>
-                <NavLink to="/search/groups" className={link}>
-                  Search groups
-                </NavLink>
-              </>
-            )}
-            {session.can_manage && (
-              <>
-                <NavLink to="/types" className={link}>
-                  Roles and types description
-                </NavLink>
-                <NavLink to="/extensions" className={link}>
-                  Extensions (add-ons)
-                </NavLink>
-                <NavLink to="/items" className={link}>
-                  Change items ownership
-                </NavLink>
-                <NavLink to="/groups" className={link}>
-                  Change groups ownership
-                </NavLink>
-              </>
-            )}
-          </nav>
-        </aside>
-        <main className="grid min-w-0 flex-1 content-start gap-5 px-5 py-6">
-          <Outlet />
-        </main>
+        <nav id="workspace-nav" className={`workspace-nav ${menuOpen ? "is-open" : ""}`} aria-label="Main navigation">
+          {navigation.map((group, index) => (index === 0 || session.can_manage) && <div className="nav-group" key={group.label}>
+            <p className="nav-label">{group.label}</p>
+            {group.items.filter(([path]) => path === "/" ? !session.signed_in || session.can_manage : session.signed_in).map(([path, label, icon]) => <NavLink key={path} to={path} end className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}><NavIcon name={icon} />{label}</NavLink>)}
+          </div>)}
+        </nav>
+        <div className="sidebar-footer"><span className={`status-dot ${session.signed_in ? "connected" : ""}`} /><div>{session.signed_in ? "Portal connected" : "Not connected"}<small>{session.signed_in ? session.organization : "Sign in to your organization"}</small></div></div>
+      </aside>
+      <div className="workspace">
+        <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>{current}</strong></div>{session.signed_in ? <div className="account"><span className="avatar">{(session.full_name || session.account).slice(0, 1).toUpperCase()}</span><span className="account-name">{session.full_name || session.account}</span><button className="button-secondary" disabled={signingOut} onClick={onSignOut}>{signingOut ? "Signing out…" : "Sign out"}</button></div> : <span className="topbar-label">ArcGIS administration</span>}</header>
+        <main id="main-content" tabIndex={-1} className="page-content"><Outlet /></main>
+        <footer className="workspace-footer">ArcGIS organization workspace<span>Members · Content · Access</span></footer>
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { Table } from "../Table";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, assignExtension, getExtensions, getExtensionUsers, transferExtension } from "../api";
 import type { ExtensionHolder, Person, PortalExtension } from "../types";
@@ -34,7 +35,7 @@ export function ExtensionsPage() {
   const selected = extensions.find((item) => item.id === selectedId) || null;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5">
+    <section className="panel">
       <h2 className="text-xl font-semibold">Extensions (add-ons)</h2>
       <p className="mt-2 text-slate-500">
         User type extensions and add-on licenses in this portal. A member can use an extension when the user type allows it and the role includes the privileges it needs.
@@ -45,7 +46,7 @@ export function ExtensionsPage() {
         <TabButton active={view === "switch"} onClick={() => setView("switch")}>Switch</TabButton>
       </div>
       {loading && <p className="mt-4 text-slate-500">Loading extensions…</p>}
-      {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {!loading && !error && extensions.length === 0 && <p className="mt-4 text-slate-500">This portal has no extensions.</p>}
       {!loading && !error && extensions.length > 0 && view === "info" && <InfoTab extensions={extensions} />}
       {!loading && !error && extensions.length > 0 && view === "users" && (
@@ -75,7 +76,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={`rounded-md px-3 py-1.5 text-sm font-semibold ${active ? "bg-[#0079c1] text-white" : "bg-slate-100 text-slate-700"}`}
+      className={`rounded-md px-3 py-1.5 text-sm font-semibold ${active ? "bg-accent text-white" : "bg-slate-100 text-slate-700"}`}
     >
       {children}
     </button>
@@ -86,7 +87,7 @@ function ExtensionIcon({ ext, size = "h-10 w-10" }: { ext: PortalExtension; size
   const [failed, setFailed] = useState(false);
   if (!ext.icon || failed) {
     return (
-      <span className={`grid ${size} shrink-0 place-items-center rounded-lg bg-sky-100 text-sm font-semibold text-[#0079c1]`}>
+      <span className={`grid ${size} shrink-0 place-items-center rounded-lg bg-sky-100 text-sm font-semibold text-accent`}>
         {ext.name.slice(0, 1).toUpperCase()}
       </span>
     );
@@ -114,7 +115,7 @@ function ExtensionButtons({
             <button
               type="button"
               onClick={() => onSelect(ext.id)}
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${onAdd && active ? "rounded-r-none border-r-0" : ""} ${active ? "border-[#0079c1] bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${onAdd && active ? "rounded-r-none border-r-0" : ""} ${active ? "border-accent bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
             >
               <ExtensionIcon ext={ext} />
               <span>
@@ -129,7 +130,7 @@ function ExtensionButtons({
                 title={canAssign(ext) ? `Add ${ext.name}` : assignHint(ext)}
                 disabled={!canAssign(ext)}
                 onClick={() => onAdd(ext)}
-                className="grid w-11 place-items-center rounded-r-lg border border-[#0079c1] bg-[#0079c1] text-2xl font-semibold leading-none text-white hover:bg-[#005e95] disabled:opacity-40"
+                className="grid w-11 place-items-center rounded-r-lg border border-accent bg-accent text-2xl font-semibold leading-none text-white hover:bg-accent-strong disabled:opacity-40"
               >
                 +
               </button>
@@ -302,8 +303,8 @@ function UsersTab({
         }}
       />
       {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
-      {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      {notice && <p className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
+      {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {notice && <p role="status" className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
       {!loading && !error && (
         <div className="mt-4">
           <h3 className="font-semibold">{holders.length} member{holders.length === 1 ? "" : "s"} {holders.length === 1 ? "has" : "have"} this extension</h3>
@@ -332,7 +333,7 @@ function UsersTab({
             <p className="mt-2 text-slate-500">No member has a user type and role that can receive this extension.</p>
           ) : (
             <>
-              <table className="mt-3 w-full text-left text-sm">
+              <Table className="mt-3 w-full text-left text-sm">
                 <thead className="text-slate-500">
                   <tr>
                     <th className="py-2 pr-3">Name</th>
@@ -350,14 +351,14 @@ function UsersTab({
                       <td className="pr-3">{person.user_type}</td>
                       <td className="pr-3">{person.role}</td>
                       <td className="py-2 text-right">
-                        <button type="button" disabled={pending || !canAssign(selected)} onClick={() => setCandidate(person)} className="font-semibold text-[#0079c1] disabled:opacity-40">
+                        <button type="button" disabled={pending || !canAssign(selected)} onClick={() => setCandidate(person)} className="font-semibold text-accent disabled:opacity-40">
                           Add
                         </button>
                       </td>
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </Table>
               <PageControls page={eligiblePaging.page} pages={eligiblePaging.pages} onPage={eligiblePaging.setPage} />
             </>
           )}
@@ -454,8 +455,8 @@ function SwitchTab({
     <>
       <ExtensionButtons extensions={extensions} selectedId={selected.id} onSelect={onSelect} />
       {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
-      {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      {notice && <p className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
+      {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {notice && <p role="status" className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
       {!loading && (
         <>
           <div className="mt-4 grid items-start gap-4 md:grid-cols-2">
@@ -514,7 +515,7 @@ function SwitchTab({
 
 function MemberTable({ rows, extra }: { rows: ExtensionHolder[]; extra?: (person: ExtensionHolder) => ReactNode }) {
   return (
-    <table className="mt-3 w-full text-left text-sm">
+    <Table className="mt-3 w-full text-left text-sm">
       <thead className="text-slate-500">
         <tr>
           <th className="py-2 pr-3">Name</th>
@@ -535,7 +536,7 @@ function MemberTable({ rows, extra }: { rows: ExtensionHolder[]; extra?: (person
           </tr>
         ))}
       </tbody>
-    </table>
+    </Table>
   );
 }
 
@@ -551,7 +552,7 @@ function PickTable<T extends Person>({
   marker?: (person: T) => string;
 }) {
   return (
-    <table className="mt-3 w-full text-left text-sm">
+    <Table className="mt-3 w-full text-left text-sm">
       <thead className="text-slate-500">
         <tr>
           <th className="py-2 pr-3">Name</th>
@@ -567,7 +568,7 @@ function PickTable<T extends Person>({
           return (
             <tr key={person.username} className={`border-t border-slate-100 ${active ? "bg-sky-50" : ""}`}>
               <td className="py-2 pr-3">
-                <button type="button" className="text-left font-semibold text-[#0079c1]" onClick={() => onSelect(person.username)}>
+                <button type="button" className="text-left font-semibold text-accent" onClick={() => onSelect(person.username)}>
                   {person.full_name || person.username}
                 </button>
               </td>
@@ -579,6 +580,6 @@ function PickTable<T extends Person>({
           );
         })}
       </tbody>
-    </table>
+    </Table>
   );
 }

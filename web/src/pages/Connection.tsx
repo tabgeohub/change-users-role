@@ -37,9 +37,11 @@ export function ConnectionPage({ signIn }: { signIn: (portal: string, username: 
   }
 
   return (
-    <>
+    <div className="connection-layout">
+      <div className="connection-intro"><p className="eyebrow">ORGANIZATION WORKSPACE</p><h1>Your organization.<br /> One place to manage it.</h1><p>Connect to your ArcGIS portal to manage member access, explore content, and keep ownership up to date.</p><div className="capability-list"><div><span>01</span><section><h3>People & access</h3><p>Find members and manage their roles and user types.</p></section></div><div><span>02</span><section><h3>Content & ownership</h3><p>Search items and groups, and transfer them between members.</p></section></div><div><span>03</span><section><h3>Licenses & extensions</h3><p>Review availability and assign eligible add-ons.</p></section></div></div></div>
+      <div className="connection-forms">
       {session.signed_in && (
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <section className="panel">
           <h2 className="text-xl font-semibold">Connected</h2>
           <p className="mt-2 text-slate-500">Signed in as {session.full_name || session.account}.</p>
           <dl className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -50,32 +52,35 @@ export function ConnectionPage({ signIn }: { signIn: (portal: string, username: 
           </dl>
         </section>
       )}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="panel connection-card">
         <h2 className="text-xl font-semibold">{session.signed_in ? "Sign in as someone else" : "Sign in"}</h2>
         <p className="mt-2 text-slate-500">
-          Sign in with your ArcGIS account. Portal actions run as the background account. Viewers only see Find users and item and group search. Other user types can open every page.
+          Choose your portal and enter your ArcGIS credentials. Your user type determines the tools available to you.
         </p>
         <form onSubmit={onSubmit} className="mt-4 grid gap-3">
           <Field label="Portal URL">
             <select required value={portalUrl} onChange={(event) => setPortalUrl(event.target.value)} className={inputClass}>
               {portalUrls.map((url) => (
-                <option key={url} value={url}>{url}</option>
+                <option key={url} value={url}>{["Development", "Test", "Acceptance", "Production"][portalUrls.indexOf(url)]}</option>
               ))}
             </select>
           </Field>
+          <p className="portal-address">{portalUrl}</p>
           <Field label="Username">
             <input required value={username} autoComplete="username" onChange={(event) => setUsername(event.target.value)} className={inputClass} />
           </Field>
           <Field label="Password">
             <input required type="password" value={password} autoComplete="current-password" onChange={(event) => setPassword(event.target.value)} className={inputClass} />
           </Field>
-          {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+          {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
           <button type="submit" disabled={pending} className={buttonClass}>
-            {pending ? "Connecting…" : "Connect"}
+            {pending ? "Connecting…" : "Connect to portal"}
           </button>
         </form>
+        <p className="connection-note">Viewers can search members, items, and groups. Management tools are available to other user types. Portal actions use the configured background account.</p>
       </section>
-    </>
+      </div>
+    </div>
   );
 }
 
@@ -97,8 +102,5 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export const inputClass =
-  "rounded-md border border-slate-300 bg-white px-3 py-2 font-normal outline-none focus:border-[#0079c1] focus:ring-2 focus:ring-[#0079c1]";
-
-export const buttonClass =
-  "w-fit rounded-md bg-[#0079c1] px-4 py-2 font-semibold text-white hover:bg-[#005e95] disabled:opacity-60";
+export const inputClass = "input";
+export const buttonClass = "button-primary";

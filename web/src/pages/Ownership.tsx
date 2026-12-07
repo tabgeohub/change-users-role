@@ -1,3 +1,4 @@
+import { Table } from "../Table";
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ApiError, getOwnership, moveOwnership } from "../api";
@@ -84,29 +85,29 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
 
   return (
     <>
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <h2 className="text-xl font-semibold">Change {noun}s ownership</h2>
+      <section className="panel">
+        <h2 className="text-xl font-semibold">Transfer {noun} ownership</h2>
         <p className="mt-2 text-slate-500">Enter the username that owns the {noun}s and the username that should receive them.</p>
         <form onSubmit={onSearch} className="mt-4 flex flex-wrap items-end gap-3">
-          <label className="grid min-w-52 flex-1 gap-1 text-sm font-semibold">
-            Old user
+          <label className="grid min-w-0 basis-52 flex-1 gap-1 text-sm font-semibold">
+            Current owner
             <input required value={oldUser} placeholder="username" onChange={(event) => setOldUser(event.target.value)} className={inputClass} />
           </label>
-          <label className="grid min-w-52 flex-1 gap-1 text-sm font-semibold">
-            New user
+          <label className="grid min-w-0 basis-52 flex-1 gap-1 text-sm font-semibold">
+            New owner
             <input required value={newUser} placeholder="username" onChange={(event) => setNewUser(event.target.value)} className={inputClass} />
           </label>
           <button type="submit" className={buttonClass}>Show {noun}s</button>
         </form>
       </section>
-      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      {notice && <p className="rounded-md bg-green-50 px-3 py-2 text-green-800">{notice}</p>}
+      {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {notice && <p role="status" className="rounded-md bg-green-50 px-3 py-2 text-green-800">{notice}</p>}
       {loading && <p className="text-slate-500">Loading {noun}s…</p>}
-      {!loading && result && !result.owner && result.owner_query && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No member named {result.owner_query}.</p>}
-      {!loading && result && !result.target && result.target_query && !result.same_user && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">No member named {result.target_query}.</p>}
-      {!loading && result?.same_user && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-500">The new user must be different from the old user.</p>}
+      {!loading && result && !result.owner && result.owner_query && <p className="panel text-slate-500">No member named {result.owner_query}.</p>}
+      {!loading && result && !result.target && result.target_query && !result.same_user && <p className="panel text-slate-500">No member named {result.target_query}.</p>}
+      {!loading && result?.same_user && <p className="panel text-slate-500">The new user must be different from the old user.</p>}
       {!loading && result?.owner && result.target && (
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <section className="panel">
           <h2 className="text-xl font-semibold">{result.owner.full_name || result.owner.username}</h2>
           <p className="mt-2 text-slate-600">
             Move {noun}s from <span className="font-mono">{result.owner.username}</span> to {result.target.full_name || result.target.username} (<span className="font-mono">{result.target.username}</span>).
@@ -120,7 +121,7 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
                   const pageSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id));
                   return (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left text-sm">
+                      <Table className="w-full text-left text-sm">
                         <thead className="text-slate-500">
                           <tr>
                             <th className="w-10 py-2">
@@ -155,7 +156,7 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
                             </tr>
                           ))}
                         </tbody>
-                      </table>
+                      </Table>
                     </div>
                   );
                 }}

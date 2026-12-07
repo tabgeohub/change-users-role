@@ -25,11 +25,11 @@ export function CatalogPage() {
   }, []);
 
   if (loading) return <p className="text-slate-500">Loading user types and roles…</p>;
-  if (error) return <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>;
+  if (error) return <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>;
 
   return (
     <>
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="panel">
         <h2 className="text-xl font-semibold">User types</h2>
         <p className="mt-2 text-slate-500">Every user type in the organization. Privileges are what the type allows. Restrictions are what it cannot do, including apps and extensions other types include. A member can use a privilege only when both the user type and the role allow it.</p>
         <div className="mt-4 grid gap-4">
@@ -63,7 +63,7 @@ export function CatalogPage() {
           ))}
         </div>
       </section>
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="panel">
         <h2 className="text-xl font-semibold">Roles</h2>
         <p className="mt-2 text-slate-500">Every role in the organization. Privileges are granted by the role. Restrictions are privileges the Administrator role has that this role does not.</p>
         <div className="mt-4 grid gap-4">

@@ -1,3 +1,4 @@
+import { Table } from "../Table";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, NavLink, useSearchParams } from "react-router-dom";
 import { ApiError, searchAll } from "../api";
@@ -88,7 +89,7 @@ export function SearchPage({ kind }: { kind: Kind }) {
 
   return (
     <>
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="panel">
         <div className="flex flex-wrap gap-2">
           <KindLink to={kindPath("/search/items", q)} label="Search items" />
           <KindLink to={kindPath("/search/groups", q)} label="Search groups" />
@@ -96,25 +97,26 @@ export function SearchPage({ kind }: { kind: Kind }) {
         <h2 className="mt-4 text-xl font-semibold">{details.title}</h2>
         <p className="mt-2 text-slate-500">{details.text}</p>
         <form onSubmit={onSubmit} className="mt-4 flex flex-wrap items-end gap-3">
-          <label className="grid min-w-64 flex-1 gap-1 text-sm font-semibold">
+          <label className="grid min-w-0 basis-64 flex-1 gap-1 text-sm font-semibold">
             Search
             <input required value={draft} placeholder={details.placeholder} onChange={(event) => setDraft(event.target.value)} className={inputClass} />
           </label>
           <button type="submit" className={buttonClass}>Search</button>
         </form>
       </section>
-      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {!q && <div className="empty-state"><h3>Find the content you need</h3><p>Enter a search above to explore your organization’s {kind}. Matching records and ownership details will appear here.</p></div>}
+      {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {loading && <p className="text-slate-500">Searching…</p>}
       {truncated && <p className="text-sm text-slate-500">User results stopped early. Refine the search to narrow the list.</p>}
       {!loading && searched && (
-        <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-5">
+        <section className="overflow-x-auto panel">
           <h2 className="text-xl font-semibold">{count} match{count === 1 ? "" : "es"}</h2>
           {count === 0 ? (
             <p className="mt-3 text-slate-500">{details.empty} {q}.</p>
           ) : kind === "users" ? (
             <Paged items={people} resetKey={`${kind}:${q}`}>
               {(rows) => (
-                <table className="mt-3 w-full text-left text-sm">
+                <Table className="mt-3 w-full text-left text-sm">
                   <thead className="text-slate-500">
                     <tr>
                       <th className="py-2 pr-3">Name</th>
@@ -133,19 +135,19 @@ export function SearchPage({ kind }: { kind: Kind }) {
                         <td className="pr-3">{person.role}</td>
                         {session.can_manage && (
                           <td className="py-2 text-right">
-                            <Link className="text-[#0079c1]" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
+                            <Link className="text-accent" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
                           </td>
                         )}
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </Table>
               )}
             </Paged>
           ) : kind === "items" ? (
             <Paged items={items} resetKey={`${kind}:${q}`}>
               {(rows) => (
-                <table className="mt-3 w-full text-left text-sm">
+                <Table className="mt-3 w-full text-left text-sm">
                   <thead className="text-slate-500">
                     <tr><th className="py-2 pr-3">Title</th><th className="pr-3">Type</th><th className="pr-3">Owner</th><th className="pr-3">Created</th><th className="pr-3">Last modified</th><th className="pr-3">Sharing</th><th>Groups</th></tr>
                   </thead>
@@ -162,13 +164,13 @@ export function SearchPage({ kind }: { kind: Kind }) {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </Table>
               )}
             </Paged>
           ) : (
             <Paged items={groups} resetKey={`${kind}:${q}`}>
               {(rows) => (
-                <table className="mt-3 w-full text-left text-sm">
+                <Table className="mt-3 w-full text-left text-sm">
                   <thead className="text-slate-500">
                     <tr><th className="py-2 pr-3">Title</th><th>Owner</th></tr>
                   </thead>
@@ -180,7 +182,7 @@ export function SearchPage({ kind }: { kind: Kind }) {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </Table>
               )}
             </Paged>
           )}
@@ -198,7 +200,7 @@ function KindLink({ to, label }: { to: string; label: string }) {
   return (
     <NavLink
       to={to}
-      className={({ isActive }) => `rounded-md px-3 py-2 text-sm font-semibold ${isActive ? "bg-sky-50 text-[#0079c1]" : "text-slate-600 hover:bg-slate-50"}`}
+      className={({ isActive }) => `rounded-md px-3 py-2 text-sm font-semibold ${isActive ? "bg-sky-50 text-accent" : "text-slate-600 hover:bg-slate-50"}`}
     >
       {label}
     </NavLink>

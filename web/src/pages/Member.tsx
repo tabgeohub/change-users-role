@@ -1,3 +1,4 @@
+import { Table } from "../Table";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
@@ -134,14 +135,14 @@ export function MemberPage() {
   }
 
   if (loading) return <p className="text-slate-500">Loading member…</p>;
-  if (!member) return <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error || "Member not found."}</p>;
+  if (!member) return <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error || "Member not found."}</p>;
 
   return (
     <>
-      <p><Link className="text-[#0079c1]" to={`/users/many?q=${encodeURIComponent(member.username)}`}>Users</Link></p>
-      {notice && <p className="rounded-md bg-green-50 px-3 py-2 text-green-800">{notice}</p>}
-      {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <p><Link className="text-accent" to={`/users/many?q=${encodeURIComponent(member.username)}`}>Users</Link></p>
+      {notice && <p role="status" className="rounded-md bg-green-50 px-3 py-2 text-green-800">{notice}</p>}
+      {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      <section className="panel">
         <h2 className="text-xl font-semibold">Licenses still available</h2>
         <div className="mt-4 grid gap-6 md:grid-cols-2">
           <div>
@@ -168,7 +169,7 @@ export function MemberPage() {
           </div>
         </div>
       </section>
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="panel">
         <h2 className="text-xl font-semibold">{member.full_name || member.username}</h2>
         <p className="mt-1 font-mono text-sm text-slate-500">{member.username}</p>
         <p className="mt-2 text-slate-600">Now {member.user_type} · {member.role}</p>
@@ -236,7 +237,7 @@ export function MemberPage() {
                 <Paged items={items} resetKey={member.username}>
                   {(rows) => (
                     <div className="mt-2 overflow-x-auto">
-                      <table className="w-full text-left text-sm">
+                      <Table className="w-full text-left text-sm">
                         <thead className="text-slate-500">
                           <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th><th>Created</th><th>Last modified</th><th>Sharing</th><th>Groups</th></tr>
                         </thead>
@@ -253,7 +254,7 @@ export function MemberPage() {
                             </tr>
                           ))}
                         </tbody>
-                      </table>
+                      </Table>
                     </div>
                   )}
                 </Paged>
@@ -265,7 +266,7 @@ export function MemberPage() {
                 <p className="mt-1 text-sm text-slate-500">{groups.length} group{groups.length === 1 ? "" : "s"}</p>
                 <Paged items={groups} resetKey={member.username}>
                   {(rows) => (
-                    <table className="mt-2 w-full text-left text-sm">
+                    <Table className="mt-2 w-full text-left text-sm">
                       <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
                       <tbody>
                         {rows.map((group) => (
@@ -274,7 +275,7 @@ export function MemberPage() {
                           </tr>
                         ))}
                       </tbody>
-                    </table>
+                    </Table>
                   )}
                 </Paged>
               </div>
