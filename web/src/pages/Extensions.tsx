@@ -84,15 +84,21 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
 }
 
 function ExtensionIcon({ ext, size = "h-10 w-10" }: { ext: PortalExtension; size?: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!ext.icon || failed) {
-    return (
-      <span className={`grid ${size} shrink-0 place-items-center rounded-lg bg-sky-100 text-sm font-semibold text-accent`}>
-        {ext.name.slice(0, 1).toUpperCase()}
-      </span>
-    );
-  }
-  return <img src={ext.icon} alt="" className={`${size} shrink-0 rounded-lg object-contain`} onError={() => setFailed(true)} />;
+  const [failedSource, setFailedSource] = useState<string | null>(null);
+  const navigator = /navigator/i.test(ext.name) || /navigator/i.test(ext.id);
+  const fallback = navigator ? "/icons/esri/arcgis-navigator.png" : "/icons/esri/arcgis-extension.png";
+  const source = navigator ? fallback : ext.icon || fallback;
+
+  return (
+    <img
+      src={failedSource === source ? fallback : source}
+      alt=""
+      width={48}
+      height={48}
+      className={`${size} shrink-0 object-contain`}
+      onError={() => { if (source !== fallback) setFailedSource(source); }}
+    />
+  );
 }
 
 function ExtensionButtons({
