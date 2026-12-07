@@ -381,26 +381,29 @@ def connect(url, username, password):
 
 
 def background_credentials():
-    """The env account that performs portal actions. This is not an application sign-in."""
+    """The env account that performs portal actions. The portal address comes from sign-in."""
     load_env_file()
     username = os.environ.get("ARCGIS_USERNAME", "").strip()
     password = os.environ.get("ARCGIS_PASSWORD", "")
     if not username or not password:
         return None
-    portal = (os.environ.get("ARCGIS_URL") or "https://www.arcgis.com").strip()
-    return portal, username, password
+    return username, password
 
 
-def background_gis():
+def background_gis(portal_url=None):
     found = background_credentials()
     if not found:
         raise RuntimeError("The background account is not configured.")
-    cached = _gis_cache.get(_BACKGROUND_KEY)
+    portal = (portal_url or session.get("portal_url") or "").strip()
+    if not portal:
+        raise RuntimeError("Choose a portal when signing in.")
+    username, password = found
+    key = (_BACKGROUND_KEY, portal, username.lower())
+    cached = _gis_cache.get(key)
     if cached is not None:
         return cached
-    portal, username, password = found
     gis = connect(portal, username, password)
-    _gis_cache[_BACKGROUND_KEY] = gis
+    _gis_cache[key] = gis
     return gis
 
 
@@ -1444,7 +1447,7 @@ def api_session():
         except Exception as exc:
             return jsonify({"error": f"Could not sign in. {exc}"}), 401
         try:
-            actor = background_gis()
+            actor = background_gis(portal_url)
         except Exception as exc:
             return jsonify({"error": f"Could not use the background account. {exc}"}), 503
         user_org = _org_id(user_gis)
