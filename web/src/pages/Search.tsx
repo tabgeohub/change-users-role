@@ -90,7 +90,6 @@ export function SearchPage({ kind }: { kind: Kind }) {
     <>
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap gap-2">
-          <KindLink to={kindPath("/search/users", q)} label="Search users" />
           <KindLink to={kindPath("/search/items", q)} label="Search items" />
           <KindLink to={kindPath("/search/groups", q)} label="Search groups" />
         </div>

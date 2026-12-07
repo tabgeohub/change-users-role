@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, getExtensions, getExtensionUsers, transferExtension } from "../api";
+import { ApiError, assignExtension, getExtensions, getExtensionUsers, transferExtension } from "../api";
 import type { ExtensionHolder, Person, PortalExtension } from "../types";
 import { ConfirmDialog } from "./Confirm";
 import { buttonClass } from "./Connection";
@@ -49,7 +49,12 @@ export function ExtensionsPage() {
       {!loading && !error && extensions.length === 0 && <p className="mt-4 text-slate-500">This portal has no extensions.</p>}
       {!loading && !error && extensions.length > 0 && view === "info" && <InfoTab extensions={extensions} />}
       {!loading && !error && extensions.length > 0 && view === "users" && (
-        <UsersTab extensions={extensions} selectedId={selectedId} onSelect={setSelectedId} />
+        <UsersTab
+          extensions={extensions}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          onChanged={(next) => setExtensions((current) => current.map((item) => (item.id === next.id ? next : item)))}
+        />
       )}
       {!loading && !error && extensions.length > 0 && view === "switch" && selected && (
         <SwitchTab
@@ -89,28 +94,60 @@ function ExtensionIcon({ ext, size = "h-10 w-10" }: { ext: PortalExtension; size
   return <img src={ext.icon} alt="" className={`${size} shrink-0 rounded-lg object-contain`} onError={() => setFailed(true)} />;
 }
 
-function ExtensionButtons({ extensions, selectedId, onSelect }: { extensions: PortalExtension[]; selectedId: string; onSelect: (id: string) => void }) {
+function ExtensionButtons({
+  extensions,
+  selectedId,
+  onSelect,
+  onAdd,
+}: {
+  extensions: PortalExtension[];
+  selectedId: string;
+  onSelect: (id: string) => void;
+  onAdd?: (ext: PortalExtension) => void;
+}) {
   return (
     <div className="mt-4 flex flex-wrap gap-2">
       {extensions.map((ext) => {
         const active = ext.id === selectedId;
         return (
-          <button
-            key={ext.id}
-            type="button"
-            onClick={() => onSelect(ext.id)}
-            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${active ? "border-[#0079c1] bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
-          >
-            <ExtensionIcon ext={ext} />
-            <span>
-              <span className="block font-semibold">{ext.name}</span>
-              <span className="block text-xs font-normal text-slate-500">{remainingLabel(ext)}</span>
-            </span>
-          </button>
+          <div key={ext.id} className="flex items-stretch">
+            <button
+              type="button"
+              onClick={() => onSelect(ext.id)}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${onAdd && active ? "rounded-r-none border-r-0" : ""} ${active ? "border-[#0079c1] bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+            >
+              <ExtensionIcon ext={ext} />
+              <span>
+                <span className="block font-semibold">{ext.name}</span>
+                <span className="block text-xs font-normal text-slate-500">{remainingLabel(ext)}</span>
+              </span>
+            </button>
+            {onAdd && active && (
+              <button
+                type="button"
+                aria-label={`Add ${ext.name} to an eligible member`}
+                title={canAssign(ext) ? `Add ${ext.name}` : assignHint(ext)}
+                disabled={!canAssign(ext)}
+                onClick={() => onAdd(ext)}
+                className="grid w-11 place-items-center rounded-r-lg border border-[#0079c1] bg-[#0079c1] text-2xl font-semibold leading-none text-white hover:bg-[#005e95] disabled:opacity-40"
+              >
+                +
+              </button>
+            )}
+          </div>
         );
       })}
     </div>
   );
+}
+
+function canAssign(ext: PortalExtension) {
+  return ext.transferable && (ext.unlimited || ext.addon_remaining == null || ext.addon_remaining > 0);
+}
+
+function assignHint(ext: PortalExtension) {
+  if (!ext.transferable) return "This extension comes with the user type.";
+  return "No licenses remain.";
 }
 
 function InfoTab({ extensions }: { extensions: PortalExtension[] }) {
@@ -184,11 +221,34 @@ function remainingLabel(ext: PortalExtension) {
   return "No separate licenses";
 }
 
-function UsersTab({ extensions, selectedId, onSelect }: { extensions: PortalExtension[]; selectedId: string; onSelect: (id: string) => void }) {
+function UsersTab({
+  extensions,
+  selectedId,
+  onSelect,
+  onChanged,
+}: {
+  extensions: PortalExtension[];
+  selectedId: string;
+  onSelect: (id: string) => void;
+  onChanged: (ext: PortalExtension) => void;
+}) {
+  const selected = extensions.find((item) => item.id === selectedId) || null;
   const [holders, setHolders] = useState<ExtensionHolder[]>([]);
+  const [eligible, setEligible] = useState<Person[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [candidate, setCandidate] = useState<Person | null>(null);
+  const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const paging = usePaged(holders, selectedId, PAGE);
+  const eligiblePaging = usePaged(eligible, `${selectedId}:add`, PAGE);
+
+  useEffect(() => {
+    setAdding(false);
+    setCandidate(null);
+    setNotice("");
+  }, [selectedId]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -196,7 +256,10 @@ function UsersTab({ extensions, selectedId, onSelect }: { extensions: PortalExte
     setLoading(true);
     setError("");
     getExtensionUsers(selectedId, controller.signal)
-      .then((result) => setHolders(result.holders))
+      .then((result) => {
+        setHolders(result.holders);
+        setEligible(result.eligible);
+      })
       .catch((exc) => {
         if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load members.");
       })
@@ -206,11 +269,41 @@ function UsersTab({ extensions, selectedId, onSelect }: { extensions: PortalExte
     return () => controller.abort();
   }, [selectedId]);
 
+  async function onAssign() {
+    if (!selected || !candidate) return;
+    setPending(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await assignExtension(selected.id, candidate.username);
+      setHolders(result.holders);
+      setEligible(result.eligible);
+      onChanged(result.extension);
+      setCandidate(null);
+      setNotice(result.message || `Added ${selected.name}.`);
+      if (!canAssign(result.extension)) setAdding(false);
+    } catch (exc) {
+      setError(exc instanceof ApiError ? exc.message : "Could not add the license.");
+      setCandidate(null);
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
     <>
-      <ExtensionButtons extensions={extensions} selectedId={selectedId} onSelect={onSelect} />
+      <ExtensionButtons
+        extensions={extensions}
+        selectedId={selectedId}
+        onSelect={onSelect}
+        onAdd={(ext) => {
+          onSelect(ext.id);
+          setAdding(true);
+        }}
+      />
       {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
       {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {notice && <p className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
       {!loading && !error && (
         <div className="mt-4">
           <h3 className="font-semibold">{holders.length} member{holders.length === 1 ? "" : "s"} {holders.length === 1 ? "has" : "have"} this extension</h3>
@@ -228,6 +321,60 @@ function UsersTab({ extensions, selectedId, onSelect }: { extensions: PortalExte
             </>
           )}
         </div>
+      )}
+      {!loading && adding && selected && (
+        <div className="mt-4 rounded-lg border border-slate-200 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="font-semibold">Add {selected.name} to an eligible member</h3>
+            <button type="button" onClick={() => setAdding(false)} className="text-sm font-semibold text-slate-600">Close</button>
+          </div>
+          {eligible.length === 0 ? (
+            <p className="mt-2 text-slate-500">No member has a user type and role that can receive this extension.</p>
+          ) : (
+            <>
+              <table className="mt-3 w-full text-left text-sm">
+                <thead className="text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3">Name</th>
+                    <th className="pr-3">Username</th>
+                    <th className="pr-3">User type</th>
+                    <th className="pr-3">Role</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {eligiblePaging.slice.map((person) => (
+                    <tr key={person.username} className="border-t border-slate-100">
+                      <td className="py-2 pr-3">{person.full_name || person.username}</td>
+                      <td className="pr-3 font-mono">{person.username}</td>
+                      <td className="pr-3">{person.user_type}</td>
+                      <td className="pr-3">{person.role}</td>
+                      <td className="py-2 text-right">
+                        <button type="button" disabled={pending || !canAssign(selected)} onClick={() => setCandidate(person)} className="font-semibold text-[#0079c1] disabled:opacity-40">
+                          Add
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <PageControls page={eligiblePaging.page} pages={eligiblePaging.pages} onPage={eligiblePaging.setPage} />
+            </>
+          )}
+        </div>
+      )}
+      {candidate && selected && (
+        <ConfirmDialog
+          title="Add license"
+          confirmLabel="Add license"
+          pending={pending}
+          onConfirm={() => void onAssign()}
+          onCancel={() => { if (!pending) setCandidate(null); }}
+        >
+          <p>
+            Add {selected.name} to <span className="font-mono">{candidate.username}</span>?
+          </p>
+        </ConfirmDialog>
       )}
     </>
   );

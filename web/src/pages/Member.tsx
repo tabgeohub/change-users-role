@@ -138,7 +138,7 @@ export function MemberPage() {
 
   return (
     <>
-      <p><Link className="text-[#0079c1]" to={`/users?username=${encodeURIComponent(member.username)}`}>Users</Link></p>
+      <p><Link className="text-[#0079c1]" to={`/users/many?q=${encodeURIComponent(member.username)}`}>Users</Link></p>
       {notice && <p className="rounded-md bg-green-50 px-3 py-2 text-green-800">{notice}</p>}
       {error && <p className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       <section className="rounded-xl border border-slate-200 bg-white p-5">

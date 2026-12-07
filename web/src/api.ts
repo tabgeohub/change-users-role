@@ -133,6 +133,13 @@ export function getExtensionUsers(extensionId: string, signal?: AbortSignal) {
   return request<ExtensionUsers>(`/api/extensions/${encodeURIComponent(extensionId)}/users`, { signal });
 }
 
+export function assignExtension(extensionId: string, username: string) {
+  return request<ExtensionUsers>(`/api/extensions/${encodeURIComponent(extensionId)}/assign`, {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
+}
+
 export function transferExtension(extensionId: string, source: string, target: string) {
   return request<ExtensionUsers>(`/api/extensions/${encodeURIComponent(extensionId)}/transfer`, {
     method: "POST",

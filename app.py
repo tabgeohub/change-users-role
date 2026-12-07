@@ -2437,6 +2437,43 @@ def _transfer_extension(gis, extension_id, source_name, target_name):
     return payload, None
 
 
+def _assign_extension(gis, extension_id, username):
+    ext, _data = _find_extension(gis, extension_id)
+    if ext is None:
+        return None, ("No extension with that id.", 404)
+    if not ext["transferable"]:
+        return None, ("This extension is included with the user type and cannot be assigned on its own.", 400)
+    username = (username or "").strip()
+    if not username:
+        return None, ("Choose a member.", 400)
+    if not ext["unlimited"] and ext["addon_remaining"] == 0:
+        return None, ("No licenses remain for this extension.", 400)
+    current = _extension_users(gis, extension_id)
+    target = next((item for item in current["eligible"] if item["username"].lower() == username.lower()), None)
+    if target is None:
+        return None, ("That member cannot receive this extension.", 400)
+    listing_id = ext["listing_id"]
+    rows = _listing_assignments(gis, listing_id)
+    wanted = ext["entitlement"].lower()
+    existing = []
+    for row in rows:
+        if str(row.get("username") or "").lower() == target["username"].lower():
+            existing = _row_entitlements(row)
+            break
+    if any(item.lower() == wanted for item in existing):
+        return None, ("That member already has this add-on.", 400)
+    try:
+        _set_entitlements(gis, listing_id, target["username"], existing + [ext["entitlement"]])
+    except Exception as exc:
+        _forget_extensions()
+        return None, (f"Could not assign the extension. {_portal_message(exc)}", 502)
+    _forget_extensions()
+    payload = _extension_users(gis, extension_id)
+    payload["ok"] = True
+    payload["message"] = f"Added {ext['name']} to {target['username']}."
+    return payload, None
+
+
 def _extension_icon(gis, item):
     thumb = item.get("icon_file") or ""
     item_id = item.get("icon_item") or ""
@@ -2511,6 +2548,22 @@ def api_extension_transfer(extension_id):
         payload, failure = _transfer_extension(gis, extension_id, body.get("source"), body.get("target"))
     except Exception as exc:
         return jsonify({"error": f"Could not move the extension. {exc}"}), 502
+    if failure is not None:
+        message, status = failure
+        return jsonify({"error": message}), status
+    return jsonify(payload)
+
+
+@app.route("/api/extensions/<extension_id>/assign", methods=["POST"])
+def api_extension_assign(extension_id):
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    body = _body()
+    try:
+        payload, failure = _assign_extension(gis, extension_id, body.get("username"))
+    except Exception as exc:
+        return jsonify({"error": f"Could not assign the extension. {exc}"}), 502
     if failure is not None:
         message, status = failure
         return jsonify({"error": message}), status
