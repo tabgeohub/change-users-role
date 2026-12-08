@@ -1,5 +1,4 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
 import { ApiError } from "../api";
 import { useSession } from "../App";
 import type { Session } from "../types";
@@ -13,7 +12,6 @@ const portalUrls = [
 
 export function ConnectionPage({ signIn }: { signIn: (portal: string, username: string, password: string) => Promise<Session> }) {
   const { session, setSession } = useSession();
-  const navigate = useNavigate();
   const [portalUrl, setPortalUrl] = useState(portalUrls[0]);
   const [username, setUsername] = useState(session.account);
   const [password, setPassword] = useState("");
@@ -26,9 +24,8 @@ export function ConnectionPage({ signIn }: { signIn: (portal: string, username: 
     setError("");
     try {
       const next = await signIn(portalUrl, username, password);
-      setSession(next);
       setPassword("");
-      navigate("/users/many");
+      setSession(next);
     } catch (exc) {
       setError(exc instanceof ApiError ? exc.message : "Could not sign in.");
     } finally {

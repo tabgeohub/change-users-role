@@ -1,7 +1,7 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, NavLink, Outlet, Route, Routes, useNavigate, useLocation } from "react-router-dom";
-import { emptySession, getSession, signIn, signOut } from "./api";
-import type { Session } from "./types";
+import { ApiError, emptySession, getPeople, getSession, signIn, signOut } from "./api";
+import type { Person, Session } from "./types";
 import { CatalogPage } from "./pages/Catalog";
 import { ExtensionsPage } from "./pages/Extensions";
 import { ConnectionPage } from "./pages/Connection";
@@ -13,6 +13,10 @@ import { ManyUsersPage } from "./pages/Users";
 type SessionApi = {
   session: Session;
   setSession: (session: Session) => void;
+  people: Person[];
+  peopleLoading: boolean;
+  peopleError: string;
+  refreshPeople: () => Promise<void>;
 };
 
 const SessionContext = createContext<SessionApi | null>(null);
@@ -61,7 +65,7 @@ function Shell() {
     setSigningOut(true);
     setSession(await signOut().catch(() => emptySession));
     setSigningOut(false);
-    navigate("/");
+    navigate("/", { replace: true });
   }
 
   return (
@@ -100,7 +104,24 @@ function Shell() {
 
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
-  const value = useMemo(() => (session ? { session, setSession } : null), [session]);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [peopleLoading, setPeopleLoading] = useState(false);
+  const [peopleError, setPeopleError] = useState("");
+
+  const refreshPeople = useCallback(async () => {
+    setPeopleLoading(true);
+    setPeopleError("");
+    try {
+      const result = await getPeople();
+      setPeople(result.people || []);
+    } catch (exc) {
+      setPeople([]);
+      setPeopleError(exc instanceof ApiError ? exc.message : "Could not load members.");
+      throw exc;
+    } finally {
+      setPeopleLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,6 +130,36 @@ export function App() {
       .catch(() => setSession(emptySession));
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!session?.signed_in) {
+      setPeople([]);
+      setPeopleError("");
+      setPeopleLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPeopleLoading(true);
+    setPeopleError("");
+    getPeople(controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setPeople(result.people || []);
+      })
+      .catch((exc) => {
+        if (controller.signal.aborted) return;
+        setPeople([]);
+        setPeopleError(exc instanceof ApiError ? exc.message : "Could not load members.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPeopleLoading(false);
+      });
+    return () => controller.abort();
+  }, [session?.signed_in, session?.organization, session?.people_count]);
+
+  const value = useMemo(
+    () => (session ? { session, setSession, people, peopleLoading, peopleError, refreshPeople } : null),
+    [session, people, peopleLoading, peopleError, refreshPeople],
+  );
 
   if (!value) {
     return <p className="p-8 text-slate-500">Loading…</p>;

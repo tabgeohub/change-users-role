@@ -1,7 +1,7 @@
 import { Table } from "../Table";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ApiError, getPeople, searchUser } from "../api";
+import { ApiError, searchUser } from "../api";
 import { useSession } from "../App";
 import { ExportButtons } from "../ExportButtons";
 import type { ExportColumn } from "../export";
@@ -163,13 +163,10 @@ export function UsersPage() {
 }
 
 export function ManyUsersPage() {
-  const { session } = useSession();
+  const { session, people, peopleLoading, peopleError, refreshPeople } = useSession();
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const [draft, setDraft] = useState(q);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const filtered = useMemo(() => people.filter((person) => personMatches(person, q)), [people, q]);
 
   useEffect(() => {
@@ -177,20 +174,10 @@ export function ManyUsersPage() {
   }, [q]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError("");
-    getPeople(controller.signal)
-      .then((result) => setPeople(result.people || []))
-      .catch((exc) => {
-        if (controller.signal.aborted) return;
-        setError(exc instanceof ApiError ? exc.message : "Could not load members.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, []);
+    if (!session.signed_in) return;
+    if (people.length > 0 || peopleLoading) return;
+    void refreshPeople().catch(() => undefined);
+  }, [session.signed_in, people.length, peopleLoading, refreshPeople]);
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -208,11 +195,11 @@ export function ManyUsersPage() {
         onSubmit={onSubmit}
         required={false}
       />
-      {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      {loading && <p className="text-slate-500">Loading members…</p>}
-      {!loading && !error && people.length === 0 && <p className="panel text-slate-500">No members were loaded for this organization.</p>}
-      {!loading && !error && people.length > 0 && filtered.length === 0 && <p className="panel text-slate-500">No members match {q}.</p>}
-      {!loading && people.length > 0 && filtered.length > 0 && (
+      {peopleError && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{peopleError}</p>}
+      {peopleLoading && people.length === 0 && <p className="text-slate-500">Loading members…</p>}
+      {!peopleLoading && !peopleError && people.length === 0 && <p className="panel text-slate-500">No members were loaded for this organization.</p>}
+      {!peopleError && people.length > 0 && filtered.length === 0 && <p className="panel text-slate-500">No members match {q}.</p>}
+      {people.length > 0 && filtered.length > 0 && (
         <PeopleTable
           people={filtered}
           resetKey={q || "all"}
