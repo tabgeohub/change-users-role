@@ -111,7 +111,7 @@ function ExtensionIcon({ ext, size = "h-10 w-10" }: { ext: PortalExtension; size
   );
 }
 
-function ExtensionButtons({
+function ExtensionSelect({
   extensions,
   selectedId,
   onSelect,
@@ -120,25 +120,20 @@ function ExtensionButtons({
   selectedId: string;
   onSelect: (id: string) => void;
 }) {
+  const selected = extensions.find((item) => item.id === selectedId) || null;
   return (
-    <div className="mt-4 flex flex-wrap gap-2">
-      {extensions.map((ext) => {
-        const active = ext.id === selectedId;
-        return (
-          <button
-            key={ext.id}
-            type="button"
-            onClick={() => onSelect(ext.id)}
-            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${active ? "border-accent bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
-          >
-            <ExtensionIcon ext={ext} />
-            <span>
-              <span className="block font-semibold">{ext.name}</span>
-              <span className="block text-xs font-normal text-slate-500">{remainingLabel(ext)}</span>
-            </span>
-          </button>
-        );
-      })}
+    <div className="mt-4 flex flex-wrap items-center gap-3">
+      {selected && <ExtensionIcon ext={selected} />}
+      <label className="grid min-w-[16rem] flex-1 gap-1 text-sm font-semibold sm:max-w-md">
+        Extension
+        <select value={selectedId} onChange={(event) => onSelect(event.target.value)} className={inputClass}>
+          {extensions.map((ext) => (
+            <option key={ext.id} value={ext.id}>
+              {ext.name} — {remainingLabel(ext)}
+            </option>
+          ))}
+        </select>
+      </label>
     </div>
   );
 }
@@ -234,7 +229,7 @@ function uniqueLabels(people: Person[], field: "user_type" | "role") {
   return [...new Set(people.map((person) => person[field]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
-function filterPeople(people: Person[], search: string, userType: string, role: string) {
+function filterPeople<T extends Person>(people: T[], search: string, userType: string, role: string) {
   return people.filter((person) => {
     if (!personSearchMatch(person, search)) return false;
     if (userType && person.user_type !== userType) return false;
@@ -299,7 +294,20 @@ function UsersTab({
   const [holders, setHolders] = useState<ExtensionHolder[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const paging = usePaged(holders, selectedId, PAGE);
+  const [search, setSearch] = useState("");
+  const [userType, setUserType] = useState("");
+  const [role, setRole] = useState("");
+  const filteredHolders = useMemo(
+    () => filterPeople(holders, search, userType, role),
+    [holders, search, userType, role],
+  );
+  const paging = usePaged(filteredHolders, `${selectedId}:${search}:${userType}:${role}`, PAGE);
+
+  useEffect(() => {
+    setSearch("");
+    setUserType("");
+    setRole("");
+  }, [selectedId]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -319,26 +327,43 @@ function UsersTab({
 
   return (
     <>
-      <ExtensionButtons extensions={extensions} selectedId={selectedId} onSelect={onSelect} />
+      <ExtensionSelect extensions={extensions} selectedId={selectedId} onSelect={onSelect} />
       {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
       {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {!loading && !error && (
         <div className="mt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-semibold">{holders.length} member{holders.length === 1 ? "" : "s"} {holders.length === 1 ? "has" : "have"} this extension</h3>
-            <ExportButtons filename={`${selected?.name || "extension"}-holders`} columns={extensionHolderColumns} rows={holders} />
+            <ExportButtons filename={`${selected?.name || "extension"}-holders`} columns={extensionHolderColumns} rows={filteredHolders} />
           </div>
           {holders.length === 0 ? (
             <p className="mt-2 text-slate-500">No member has this extension.</p>
           ) : (
             <>
-              <MemberTable
-                rows={paging.slice}
-                extra={(person) => (
-                  <td className="pr-3">{person.has_addon ? "Add-on" : "Included with user type"}</td>
-                )}
+              <EligibleFilters
+                search={search}
+                onSearch={setSearch}
+                userType={userType}
+                onUserType={setUserType}
+                role={role}
+                onRole={setRole}
+                userTypes={uniqueLabels(holders, "user_type")}
+                roles={uniqueLabels(holders, "role")}
               />
-              <PageControls page={paging.page} pages={paging.pages} onPage={paging.setPage} />
+              <p className="mt-2 text-sm text-slate-500">{filteredHolders.length} of {holders.length} member{holders.length === 1 ? "" : "s"}</p>
+              {filteredHolders.length === 0 ? (
+                <p className="mt-2 text-slate-500">No members match this search.</p>
+              ) : (
+                <>
+                  <MemberTable
+                    rows={paging.slice}
+                    extra={(person) => (
+                      <td className="pr-3">{person.has_addon ? "Add-on" : "Included with user type"}</td>
+                    )}
+                  />
+                  <PageControls page={paging.page} pages={paging.pages} onPage={paging.setPage} />
+                </>
+              )}
             </>
           )}
         </div>
@@ -417,7 +442,7 @@ function AddTab({
 
   return (
     <>
-      <ExtensionButtons extensions={extensions} selectedId={selected.id} onSelect={onSelect} />
+      <ExtensionSelect extensions={extensions} selectedId={selected.id} onSelect={onSelect} />
       {loading && <p className="mt-4 text-slate-500">Loading eligible members…</p>}
       {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {notice && <p role="status" className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
@@ -523,14 +548,21 @@ function SwitchTab({
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [holderSearch, setHolderSearch] = useState("");
+  const [holderType, setHolderType] = useState("");
+  const [holderRole, setHolderRole] = useState("");
   const [eligibleSearch, setEligibleSearch] = useState("");
   const [eligibleType, setEligibleType] = useState("");
   const [eligibleRole, setEligibleRole] = useState("");
+  const filteredHolders = useMemo(
+    () => filterPeople(holders, holderSearch, holderType, holderRole),
+    [holders, holderSearch, holderType, holderRole],
+  );
   const filteredEligible = useMemo(
     () => filterPeople(eligible, eligibleSearch, eligibleType, eligibleRole),
     [eligible, eligibleSearch, eligibleType, eligibleRole],
   );
-  const left = usePaged(holders, selected.id, PAGE);
+  const left = usePaged(filteredHolders, `${selected.id}:holders:${holderSearch}:${holderType}:${holderRole}`, PAGE);
   const right = usePaged(filteredEligible, `${selected.id}:${eligibleSearch}:${eligibleType}:${eligibleRole}`, PAGE);
 
   useEffect(() => {
@@ -540,6 +572,9 @@ function SwitchTab({
     setNotice("");
     setSource("");
     setTarget("");
+    setHolderSearch("");
+    setHolderType("");
+    setHolderRole("");
     setEligibleSearch("");
     setEligibleType("");
     setEligibleRole("");
@@ -556,6 +591,10 @@ function SwitchTab({
       });
     return () => controller.abort();
   }, [selected.id]);
+
+  useEffect(() => {
+    if (source && !filteredHolders.some((person) => person.username === source)) setSource("");
+  }, [filteredHolders, source]);
 
   useEffect(() => {
     if (target && !filteredEligible.some((person) => person.username === target)) setTarget("");
@@ -589,7 +628,7 @@ function SwitchTab({
 
   return (
     <>
-      <ExtensionButtons extensions={extensions} selectedId={selected.id} onSelect={onSelect} />
+      <ExtensionSelect extensions={extensions} selectedId={selected.id} onSelect={onSelect} />
       {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
       {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {notice && <p role="status" className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
@@ -600,23 +639,43 @@ function SwitchTab({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h3 className="font-semibold">Has this extension</h3>
-                  <p className="mt-1 text-sm text-slate-500">{holders.length} member{holders.length === 1 ? "" : "s"}</p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    {holders.length === 0
+                      ? "0 members"
+                      : `${filteredHolders.length} of ${holders.length} member${holders.length === 1 ? "" : "s"}`}
+                  </p>
                 </div>
-                <ExportButtons filename={`${selected.name}-holders`} columns={extensionHolderColumns} rows={holders} />
+                <ExportButtons filename={`${selected.name}-holders`} columns={extensionHolderColumns} rows={filteredHolders} />
               </div>
               {holders.length === 0 ? (
                 <p className="mt-3 text-slate-500">No member has this extension.</p>
               ) : (
                 <>
-                  <PickTable
-                    name="extension-source"
-                    rows={left.slice}
-                    selected={source}
-                    onSelect={setSource}
-                    selectable={(person) => person.has_addon}
-                    marker={(person) => person.has_addon ? "Add-on" : "Included with user type"}
+                  <EligibleFilters
+                    search={holderSearch}
+                    onSearch={setHolderSearch}
+                    userType={holderType}
+                    onUserType={setHolderType}
+                    role={holderRole}
+                    onRole={setHolderRole}
+                    userTypes={uniqueLabels(holders, "user_type")}
+                    roles={uniqueLabels(holders, "role")}
                   />
-                  <PageControls page={left.page} pages={left.pages} onPage={left.setPage} />
+                  {filteredHolders.length === 0 ? (
+                    <p className="mt-3 text-slate-500">No members match this search.</p>
+                  ) : (
+                    <>
+                      <PickTable
+                        name="extension-source"
+                        rows={left.slice}
+                        selected={source}
+                        onSelect={setSource}
+                        selectable={(person) => person.has_addon}
+                        marker={(person) => person.has_addon ? "Add-on" : "Included with user type"}
+                      />
+                      <PageControls page={left.page} pages={left.pages} onPage={left.setPage} />
+                    </>
+                  )}
                 </>
               )}
             </div>
