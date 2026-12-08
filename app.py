@@ -851,32 +851,6 @@ def member_in_org(gis, user):
 _SEARCH_LIMIT = -1
 
 
-def _search_clause(text):
-    token = re.sub(r"\s+", " ", re.sub(r"[^\w.@+\- ]", " ", text, flags=re.UNICODE)).strip()
-    if not token:
-        return ""
-    quoted = '"' + token.replace('"', "") + '"'
-    parts = [
-        f"username:{quoted}",
-        f"fullname:{quoted}",
-        f"firstname:{quoted}",
-        f"lastname:{quoted}",
-    ]
-    if " " not in token:
-        parts.append(f"username:{token}*")
-        parts.append(f"fullname:{token}*")
-    return "(" + " OR ".join(parts) + ")"
-
-
-def _option_matches(item, text):
-    needle = text.lower()
-    name = (item.get("name") or "").lower()
-    item_id = str(item.get("id") or "").lower()
-    if needle == item_id or needle == name:
-        return True
-    return len(needle) >= 2 and (needle in name or item_id.startswith(needle))
-
-
 def _user_pages(gis, query, user_type=None, role=None):
     org_id = ""
     try:
@@ -938,72 +912,36 @@ def _person_from_dict(record, type_names, role_names):
     }
 
 
+def _person_matches(person, text):
+    needle = (text or "").strip().lower()
+    if not needle:
+        return False
+    fields = [
+        person.get("username") or "",
+        person.get("full_name") or "",
+        person.get("id") or "",
+        person.get("user_type") or "",
+        person.get("user_type_id") or "",
+        person.get("role") or "",
+        person.get("role_id") or "",
+    ]
+    for field in fields:
+        value = field.lower()
+        if needle == value or value.startswith(needle):
+            return True
+        if len(needle) >= 2 and needle in value:
+            return True
+    return False
+
+
 def search_members(gis, text):
     """Members whose username, id, name, user type, or role matches the text."""
     text = (text or "").strip()
     if not text:
         return [], False
-    try:
-        user_types, roles = license_inventory(gis, detailed=False)
-    except Exception:
-        user_types, roles = [], []
-    type_names = {item["id"]: item["name"] for item in user_types}
-    type_names.update(FALLBACK_USER_TYPES)
-    role_names = {item["id"]: item["name"] for item in roles}
-    role_names.update(BUILTIN_ROLES)
-    found = {}
+    people = [person for person in org_people(gis) if _person_matches(person, text)]
+    people.sort(key=lambda person: ((person.get("full_name") or person["username"]).lower(), person["username"].lower()))
     truncated = False
-
-    def add(record, type_id="", role_id=""):
-        if not isinstance(record, dict):
-            return
-        if type_id and not record.get("userLicenseTypeId"):
-            record = {**record, "userLicenseTypeId": type_id}
-        if role_id and not (record.get("roleId") or record.get("role")):
-            record = {**record, "roleId": role_id}
-        person = _person_from_dict(record, type_names, role_names)
-        if person:
-            found[person["username"].lower()] = person
-
-    exact = find_member(gis, text)
-    if exact:
-        found[exact["username"].lower()] = exact
-    clause = _search_clause(text)
-    if clause:
-        try:
-            rows, hit_limit = _user_pages(gis, clause)
-            truncated = truncated or hit_limit
-            for row in rows:
-                add(row)
-        except Exception:
-            app.logger.warning("Member text search failed for %s", text, exc_info=True)
-    for item in user_types:
-        if _SEARCH_LIMIT >= 0 and len(found) >= _SEARCH_LIMIT:
-            truncated = True
-            break
-        if not _option_matches(item, text):
-            continue
-        try:
-            rows, hit_limit = _user_pages(gis, "", user_type=item["id"])
-            truncated = truncated or hit_limit
-            for row in rows:
-                add(row, type_id=item["id"])
-        except Exception:
-            app.logger.warning("Member type search failed for %s", item["id"], exc_info=True)
-    for item in roles:
-        if _SEARCH_LIMIT >= 0 and len(found) >= _SEARCH_LIMIT:
-            truncated = True
-            break
-        if not _option_matches(item, text):
-            continue
-        try:
-            rows, hit_limit = _user_pages(gis, "", role=item["id"])
-            truncated = truncated or hit_limit
-            for row in rows:
-                add(row, role_id=item["id"])
-        except Exception:
-            app.logger.warning("Member role search failed for %s", item["id"], exc_info=True)
-    people = sorted(found.values(), key=lambda person: ((person["full_name"] or person["username"]).lower(), person["username"].lower()))
     if _SEARCH_LIMIT >= 0 and len(people) > _SEARCH_LIMIT:
         truncated = True
         people = people[:_SEARCH_LIMIT]
@@ -1089,6 +1027,10 @@ def find_member(gis, username):
     username = (username or "").strip()
     if not username:
         return None
+    needle = username.lower()
+    for person in org_people(gis):
+        if person["username"].lower() == needle or str(person.get("id") or "").lower() == needle:
+            return person
     try:
         user = gis.users.get(username)
     except Exception:
@@ -1097,7 +1039,17 @@ def find_member(gis, username):
         return None
     if not member_in_org(gis, user):
         return None
-    return member_brief(user)
+    person = member_brief(user)
+    try:
+        user_types, roles = license_inventory(gis, detailed=False)
+    except Exception:
+        user_types, roles = [], []
+    type_names = {**FALLBACK_USER_TYPES, **{item["id"]: item["name"] for item in user_types}}
+    role_names = {**BUILTIN_ROLES, **{item["id"]: item["name"] for item in roles}}
+    person["user_type"] = type_names.get(person["user_type_id"], person["user_type"])
+    person["role"] = role_names.get(person["role_id"], person["role"])
+    remember_org_person(person)
+    return person
 
 
 def _owner_query(username):
@@ -1126,6 +1078,73 @@ def _forget_owned(username):
     for key in list(_owned_cache):
         if key[0] == session.get("portal_url") and key[3] == username:
             _owned_cache.pop(key, None)
+
+
+def _load_org_people(gis):
+    """Fetch every organization member once and keep them for this portal connection."""
+    portal = session.get("portal_url") or ""
+    try:
+        user_types, roles = license_inventory(gis, detailed=False)
+    except Exception:
+        user_types, roles = [], []
+    type_names = {**FALLBACK_USER_TYPES, **{item["id"]: item["name"] for item in user_types}}
+    role_names = {**BUILTIN_ROLES, **{item["id"]: item["name"] for item in roles}}
+    try:
+        rows, _truncated = _user_pages(gis, "")
+    except Exception:
+        app.logger.warning("Could not load organization members", exc_info=True)
+        rows = []
+    people = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not row.get("userLicenseTypeId") and row.get("userType"):
+            row = {**row, "userLicenseTypeId": row.get("userType")}
+        person = _person_from_dict(row, type_names, role_names)
+        if not person:
+            continue
+        key = person["username"].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        people.append(person)
+    people.sort(key=lambda item: ((item.get("full_name") or item["username"]).lower(), item["username"].lower()))
+    _people_cache[portal] = people
+    return people
+
+
+def org_people(gis):
+    """Members loaded at sign-in. Loads once if the cache is empty."""
+    portal = session.get("portal_url") or ""
+    hit = _people_cache.get(portal)
+    if hit is not None:
+        return hit
+    return _load_org_people(gis)
+
+
+def remember_org_person(person):
+    """Update one member in the stored org list after a type or role change."""
+    if not person or not person.get("username"):
+        return
+    portal = session.get("portal_url") or ""
+    people = list(_people_cache.get(portal) or [])
+    key = person["username"].lower()
+    updated = False
+    for index, item in enumerate(people):
+        if item["username"].lower() == key:
+            people[index] = {**item, **person}
+            updated = True
+            break
+    if not updated:
+        people.append(person)
+    people.sort(key=lambda item: ((item.get("full_name") or item["username"]).lower(), item["username"].lower()))
+    _people_cache[portal] = people
+
+
+def _forget_people():
+    portal = session.get("portal_url") or ""
+    _people_cache.pop(portal, None)
 
 
 def _forget_inventory():
@@ -1508,6 +1527,7 @@ def _ownership_lookup(gis):
 def api_session():
     if request.method == "DELETE":
         _forget_inventory()
+        _forget_people()
         session.clear()
         return jsonify(_empty_session())
 
@@ -1533,6 +1553,10 @@ def api_session():
         if user_org and actor_org and user_org != actor_org:
             return jsonify({"error": "This account is not in the background account's organization."}), 403
         remember_person(user_gis, portal_url, username)
+        try:
+            _load_org_people(actor)
+        except Exception:
+            app.logger.warning("Could not preload organization members after sign-in", exc_info=True)
         return jsonify(public_session())
 
     if not session.get("signed_in"):
@@ -1659,6 +1683,7 @@ def api_member(username):
         admin_count = next((item.get("assigned") or 0 for item in roles if item["id"] == "org_admin"), 0)
 
     snapshot = member_snapshot(user, user_types, roles)
+    remember_org_person(snapshot)
     _ensure_option(user_types, snapshot["user_type_id"], snapshot["user_type"])
     _ensure_option(roles, snapshot["role_id"], snapshot["role"])
     return jsonify({
@@ -1781,7 +1806,6 @@ _PRIV_KEYS = ("privileges", "requiredPrivileges", "requiresPrivileges")
 def _forget_extensions():
     portal = session.get("portal_url") or ""
     _extension_cache.pop(portal, None)
-    _people_cache.pop(portal, None)
     for key in list(_icon_cache):
         if key[0] == portal:
             _icon_cache.pop(key, None)
@@ -2262,56 +2286,14 @@ def _find_extension(gis, extension_id):
 
 
 def _cached_people(gis, additional_usernames=()):
-    portal = session.get("portal_url") or ""
-    now = time.monotonic()
-    hit = _people_cache.get(portal)
-    cached = hit[1] if hit and now - hit[0] < _OWNED_TTL else None
-    requested = {name.lower(): name for name in additional_usernames if name}
-    if cached is not None and requested.keys() <= {p["username"].lower() for p in cached}:
-        return cached
-    try:
-        user_types, roles = license_inventory(gis, detailed=False)
-    except Exception:
-        user_types, roles = [], []
-    type_names = {**FALLBACK_USER_TYPES, **{item["id"]: item["name"] for item in user_types}}
-    role_names = {**BUILTIN_ROLES, **{item["id"]: item["name"] for item in roles}}
-    if cached is None:
-        try:
-            rows, _truncated = _user_pages(gis, "")
-        except Exception:
-            app.logger.warning("Could not list members for extensions", exc_info=True)
-            rows = []
-    else:
-        rows = []
-    people = {p["username"].lower(): p for p in (cached or [])}
-    records = {}
-    for row in rows:
-        if isinstance(row, dict) and row.get("username"):
-            records[str(row["username"]).strip().lower()] = dict(row)
-    for key, username in requested.items():
-        if key not in people:
-            records.setdefault(key, {"username": username})
-    for key, row in records.items():
-        # Search and entitlement listings can omit the license and custom role ID.
-        # Hydrate before both display-name resolution and eligibility checks.
-        if not row.get("userLicenseTypeId") or not row.get("roleId"):
-            try:
-                user = gis.users.get(row["username"])
-                if user is not None:
-                    for field in ("id", "fullName", "userLicenseTypeId", "roleId", "role"):
-                        value = getattr(user, field, None)
-                        if value is None and hasattr(user, "get"):
-                            value = user.get(field)
-                        if value:
-                            row[field] = value
-            except Exception:
-                app.logger.warning("Could not load extension member %s", row["username"], exc_info=True)
-        person = _person_from_dict(row, type_names, role_names)
-        if person:
-            people[key] = person
-    result = sorted(people.values(), key=lambda item: (item.get("full_name") or item["username"]).lower())
-    _people_cache[portal] = (now, result)
-    return result
+    people = {person["username"].lower(): person for person in org_people(gis)}
+    for username in additional_usernames:
+        key = str(username or "").strip().lower()
+        if key and key not in people:
+            person = find_member(gis, username)
+            if person:
+                people[key] = person
+    return sorted(people.values(), key=lambda item: (item.get("full_name") or item["username"]).lower())
 
 
 def _row_entitlements(row):

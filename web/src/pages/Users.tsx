@@ -3,6 +3,9 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ApiError, searchUser } from "../api";
 import { useSession } from "../App";
+import { ExportButtons } from "../ExportButtons";
+import type { ExportColumn } from "../export";
+import { groupColumns, itemColumns, personColumns } from "../exportColumns";
 import { buttonClass, inputClass } from "./Connection";
 import { formatDate } from "../dates";
 import { GroupTitles, sharingLabel } from "../GroupTitles";
@@ -107,7 +110,7 @@ export function UsersPage() {
             )}
           </section>
           <div className="grid gap-5 lg:grid-cols-[1.4fr_0.8fr]">
-            <RecordCard title="Items" count={items.length} noun="item" empty="This member owns no items.">
+            <RecordCard title="Items" count={items.length} noun="item" empty="This member owns no items." exportFilename={`${person.username}-items`} exportColumns={itemColumns} exportRows={items}>
               <Paged items={items} resetKey={person.username}>
                 {(rows) => (
                   <Table className="mt-3 w-full text-left text-sm">
@@ -131,7 +134,7 @@ export function UsersPage() {
                 )}
               </Paged>
             </RecordCard>
-            <RecordCard title="Groups" count={groups.length} noun="group" empty="This member owns no groups.">
+            <RecordCard title="Groups" count={groups.length} noun="group" empty="This member owns no groups." exportFilename={`${person.username}-groups`} exportColumns={groupColumns} exportRows={groups}>
               <Paged items={groups} resetKey={person.username}>
                 {(rows) => (
                   <Table className="mt-3 w-full text-left text-sm">
@@ -237,7 +240,10 @@ function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
 function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person[]; resetKey: string; canManage: boolean; onChoose?: (person: Person) => void }) {
   return (
     <section className="overflow-x-auto panel">
-      <h2 className="text-xl font-semibold">{people.length} member{people.length === 1 ? "" : "s"}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl font-semibold">{people.length} member{people.length === 1 ? "" : "s"}</h2>
+        <ExportButtons filename="members" columns={personColumns} rows={people} />
+      </div>
       <Paged items={people} resetKey={resetKey}>
         {(rows) => (
           <Table className="mt-3 w-full text-left text-sm">
@@ -280,11 +286,36 @@ function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person
   );
 }
 
-function RecordCard({ title, count, noun, empty, children }: { title: string; count: number; noun: string; empty: string; children: ReactNode }) {
+function RecordCard<T>({
+  title,
+  count,
+  noun,
+  empty,
+  children,
+  exportFilename,
+  exportColumns,
+  exportRows,
+}: {
+  title: string;
+  count: number;
+  noun: string;
+  empty: string;
+  children: ReactNode;
+  exportFilename?: string;
+  exportColumns?: ExportColumn<T>[];
+  exportRows?: T[];
+}) {
   return (
     <section className="panel">
-      <h2 className="text-xl font-semibold">{title}</h2>
-      <p className="mt-1 text-slate-500">{count} {noun}{count === 1 ? "" : "s"}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold">{title}</h2>
+          <p className="mt-1 text-slate-500">{count} {noun}{count === 1 ? "" : "s"}</p>
+        </div>
+        {exportFilename && exportColumns && exportRows ? (
+          <ExportButtons filename={exportFilename} columns={exportColumns} rows={exportRows} />
+        ) : null}
+      </div>
       {count ? children : <p className="mt-3 text-slate-500">{empty}</p>}
     </section>
   );

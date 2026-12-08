@@ -1,16 +1,18 @@
 import { Table } from "../Table";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ApiError, assignExtension, getExtensions, getExtensionUsers, transferExtension } from "../api";
+import { ExportButtons } from "../ExportButtons";
+import { extensionHolderColumns, personColumns } from "../exportColumns";
 import type { ExtensionHolder, Person, PortalExtension } from "../types";
 import { ConfirmDialog } from "./Confirm";
-import { buttonClass } from "./Connection";
+import { buttonClass, inputClass } from "./Connection";
 import { PageControls, usePaged } from "./paging";
 
 const PAGE = 10;
 type View = "info" | "users" | "switch";
 
 export function ExtensionsPage() {
-  const [view, setView] = useState<View>("info");
+  const [view, setView] = useState<View>("users");
   const [extensions, setExtensions] = useState<PortalExtension[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [loading, setLoading] = useState(true);
@@ -41,9 +43,9 @@ export function ExtensionsPage() {
         User type extensions and add-on licenses in this portal. A member can use an extension when the user type allows it and the role includes the privileges it needs.
       </p>
       <div className="mt-4 flex gap-2" role="tablist">
-        <TabButton active={view === "info"} onClick={() => setView("info")}>Info</TabButton>
         <TabButton active={view === "users"} onClick={() => setView("users")}>Users</TabButton>
         <TabButton active={view === "switch"} onClick={() => setView("switch")}>Switch</TabButton>
+        <TabButton active={view === "info"} onClick={() => setView("info")}>Info</TabButton>
       </div>
       {loading && <p className="mt-4 text-slate-500">Loading extensions…</p>}
       {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
@@ -228,6 +230,69 @@ function remainingLabel(ext: PortalExtension) {
   return "No separate licenses";
 }
 
+function personSearchMatch(person: Person, text: string) {
+  const needle = text.trim().toLowerCase();
+  if (!needle) return true;
+  return [person.full_name, person.username, person.id, person.user_type, person.user_type_id, person.role, person.role_id]
+    .some((value) => String(value || "").toLowerCase().includes(needle));
+}
+
+function uniqueLabels(people: Person[], field: "user_type" | "role") {
+  return [...new Set(people.map((person) => person[field]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+function filterPeople(people: Person[], search: string, userType: string, role: string) {
+  return people.filter((person) => {
+    if (!personSearchMatch(person, search)) return false;
+    if (userType && person.user_type !== userType) return false;
+    if (role && person.role !== role) return false;
+    return true;
+  });
+}
+
+function EligibleFilters({
+  search,
+  onSearch,
+  userType,
+  onUserType,
+  role,
+  onRole,
+  userTypes,
+  roles,
+}: {
+  search: string;
+  onSearch: (value: string) => void;
+  userType: string;
+  onUserType: (value: string) => void;
+  role: string;
+  onRole: (value: string) => void;
+  userTypes: string[];
+  roles: string[];
+}) {
+  return (
+    <div className="mt-3 grid gap-3 sm:grid-cols-3">
+      <label className="grid gap-1 text-sm font-semibold">
+        Search
+        <input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Name, username, type, or role" className={inputClass} />
+      </label>
+      <label className="grid gap-1 text-sm font-semibold">
+        User type
+        <select value={userType} onChange={(event) => onUserType(event.target.value)} className={inputClass}>
+          <option value="">All user types</option>
+          {userTypes.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+      </label>
+      <label className="grid gap-1 text-sm font-semibold">
+        Role
+        <select value={role} onChange={(event) => onRole(event.target.value)} className={inputClass}>
+          <option value="">All roles</option>
+          {roles.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function UsersTab({
   extensions,
   selectedId,
@@ -248,13 +313,23 @@ function UsersTab({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [eligibleSearch, setEligibleSearch] = useState("");
+  const [eligibleType, setEligibleType] = useState("");
+  const [eligibleRole, setEligibleRole] = useState("");
+  const filteredEligible = useMemo(
+    () => filterPeople(eligible, eligibleSearch, eligibleType, eligibleRole),
+    [eligible, eligibleSearch, eligibleType, eligibleRole],
+  );
   const paging = usePaged(holders, selectedId, PAGE);
-  const eligiblePaging = usePaged(eligible, `${selectedId}:add`, PAGE);
+  const eligiblePaging = usePaged(filteredEligible, `${selectedId}:add:${eligibleSearch}:${eligibleType}:${eligibleRole}`, PAGE);
 
   useEffect(() => {
     setAdding(false);
     setCandidate(null);
     setNotice("");
+    setEligibleSearch("");
+    setEligibleType("");
+    setEligibleRole("");
   }, [selectedId]);
 
   useEffect(() => {
@@ -313,7 +388,10 @@ function UsersTab({
       {notice && <p role="status" className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
       {!loading && !error && (
         <div className="mt-4">
-          <h3 className="font-semibold">{holders.length} member{holders.length === 1 ? "" : "s"} {holders.length === 1 ? "has" : "have"} this extension</h3>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-semibold">{holders.length} member{holders.length === 1 ? "" : "s"} {holders.length === 1 ? "has" : "have"} this extension</h3>
+            <ExportButtons filename={`${selected?.name || "extension"}-holders`} columns={extensionHolderColumns} rows={holders} />
+          </div>
           {holders.length === 0 ? (
             <p className="mt-2 text-slate-500">No member has this extension.</p>
           ) : (
@@ -331,41 +409,61 @@ function UsersTab({
       )}
       {!loading && adding && selected && (
         <div className="mt-4 rounded-lg border border-slate-200 p-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-semibold">Add {selected.name} to an eligible member</h3>
-            <button type="button" onClick={() => setAdding(false)} className="text-sm font-semibold text-slate-600">Close</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <ExportButtons filename={`${selected.name}-eligible`} columns={personColumns} rows={filteredEligible} />
+              <button type="button" onClick={() => setAdding(false)} className="text-sm font-semibold text-slate-600">Close</button>
+            </div>
           </div>
           {eligible.length === 0 ? (
             <p className="mt-2 text-slate-500">No member has a user type and role that can receive this extension.</p>
           ) : (
             <>
-              <Table className="mt-3 w-full text-left text-sm">
-                <thead className="text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-3">Name</th>
-                    <th className="pr-3">Username</th>
-                    <th className="pr-3">User type</th>
-                    <th className="pr-3">Role</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {eligiblePaging.slice.map((person) => (
-                    <tr key={person.username} className="border-t border-slate-100">
-                      <td className="py-2 pr-3">{person.full_name || person.username}</td>
-                      <td className="pr-3 font-mono">{person.username}</td>
-                      <td className="pr-3">{person.user_type}</td>
-                      <td className="pr-3">{person.role}</td>
-                      <td className="py-2 text-right">
-                        <button type="button" disabled={pending || !canAssign(selected)} onClick={() => setCandidate(person)} className="font-semibold text-accent disabled:opacity-40">
-                          Add
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-              <PageControls page={eligiblePaging.page} pages={eligiblePaging.pages} onPage={eligiblePaging.setPage} />
+              <EligibleFilters
+                search={eligibleSearch}
+                onSearch={setEligibleSearch}
+                userType={eligibleType}
+                onUserType={setEligibleType}
+                role={eligibleRole}
+                onRole={setEligibleRole}
+                userTypes={uniqueLabels(eligible, "user_type")}
+                roles={uniqueLabels(eligible, "role")}
+              />
+              <p className="mt-2 text-sm text-slate-500">{filteredEligible.length} of {eligible.length} eligible member{eligible.length === 1 ? "" : "s"}</p>
+              {filteredEligible.length === 0 ? (
+                <p className="mt-2 text-slate-500">No eligible members match this search.</p>
+              ) : (
+                <>
+                  <Table className="mt-3 w-full text-left text-sm">
+                    <thead className="text-slate-500">
+                      <tr>
+                        <th className="py-2 pr-3">Name</th>
+                        <th className="pr-3">Username</th>
+                        <th className="pr-3">User type</th>
+                        <th className="pr-3">Role</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {eligiblePaging.slice.map((person) => (
+                        <tr key={person.username} className="border-t border-slate-100">
+                          <td className="py-2 pr-3">{person.full_name || person.username}</td>
+                          <td className="pr-3 font-mono">{person.username}</td>
+                          <td className="pr-3">{person.user_type}</td>
+                          <td className="pr-3">{person.role}</td>
+                          <td className="py-2 text-right">
+                            <button type="button" disabled={pending || !canAssign(selected)} onClick={() => setCandidate(person)} className="font-semibold text-accent disabled:opacity-40">
+                              Add
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                  <PageControls page={eligiblePaging.page} pages={eligiblePaging.pages} onPage={eligiblePaging.setPage} />
+                </>
+              )}
             </>
           )}
         </div>
@@ -407,8 +505,15 @@ function SwitchTab({
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [eligibleSearch, setEligibleSearch] = useState("");
+  const [eligibleType, setEligibleType] = useState("");
+  const [eligibleRole, setEligibleRole] = useState("");
+  const filteredEligible = useMemo(
+    () => filterPeople(eligible, eligibleSearch, eligibleType, eligibleRole),
+    [eligible, eligibleSearch, eligibleType, eligibleRole],
+  );
   const left = usePaged(holders, selected.id, PAGE);
-  const right = usePaged(eligible, selected.id, PAGE);
+  const right = usePaged(filteredEligible, `${selected.id}:${eligibleSearch}:${eligibleType}:${eligibleRole}`, PAGE);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -417,6 +522,9 @@ function SwitchTab({
     setNotice("");
     setSource("");
     setTarget("");
+    setEligibleSearch("");
+    setEligibleType("");
+    setEligibleRole("");
     getExtensionUsers(selected.id, controller.signal)
       .then((result) => {
         setHolders(result.holders);
@@ -431,8 +539,12 @@ function SwitchTab({
     return () => controller.abort();
   }, [selected.id]);
 
+  useEffect(() => {
+    if (target && !filteredEligible.some((person) => person.username === target)) setTarget("");
+  }, [filteredEligible, target]);
+
   const sourcePerson = holders.find((item) => item.username === source) || null;
-  const targetPerson = eligible.find((item) => item.username === target) || null;
+  const targetPerson = filteredEligible.find((item) => item.username === target) || null;
   const canMove = Boolean(selected.transferable && sourcePerson?.has_addon && targetPerson && !pending);
 
   async function onMove() {
@@ -467,28 +579,65 @@ function SwitchTab({
         <>
           <div className="mt-4 grid items-start gap-4 md:grid-cols-2">
             <div className="rounded-lg border border-slate-200 p-4">
-              <h3 className="font-semibold">Has this extension</h3>
-              <p className="mt-1 text-sm text-slate-500">{holders.length} member{holders.length === 1 ? "" : "s"}</p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-semibold">Has this extension</h3>
+                  <p className="mt-1 text-sm text-slate-500">{holders.length} member{holders.length === 1 ? "" : "s"}</p>
+                </div>
+                <ExportButtons filename={`${selected.name}-holders`} columns={extensionHolderColumns} rows={holders} />
+              </div>
               {holders.length === 0 ? (
                 <p className="mt-3 text-slate-500">No member has this extension.</p>
               ) : (
                 <>
-                  <PickTable rows={left.slice} selected={source} onSelect={setSource} marker={(person) => person.has_addon ? "Add-on" : "Included with user type"} />
+                  <PickTable
+                    name="extension-source"
+                    rows={left.slice}
+                    selected={source}
+                    onSelect={setSource}
+                    selectable={(person) => person.has_addon}
+                    marker={(person) => person.has_addon ? "Add-on" : "Included with user type"}
+                  />
                   <PageControls page={left.page} pages={left.pages} onPage={left.setPage} />
                 </>
               )}
             </div>
             <div className="rounded-lg border border-slate-200 p-4">
-              <h3 className="font-semibold">Eligible to receive it</h3>
-              <p className="mt-1 text-sm text-slate-500">{eligible.length} member{eligible.length === 1 ? "" : "s"}</p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-semibold">Eligible to receive it</h3>
+                  <p className="mt-1 text-sm text-slate-500">
+                    {eligible.length === 0
+                      ? "0 members"
+                      : `${filteredEligible.length} of ${eligible.length} member${eligible.length === 1 ? "" : "s"}`}
+                  </p>
+                </div>
+                <ExportButtons filename={`${selected.name}-eligible`} columns={personColumns} rows={filteredEligible} />
+              </div>
               {eligible.length === 0 ? (
                 <p className="mt-3 text-slate-500">
                   {selected.transferable ? "No other member has a user type and role that can receive this extension." : "This extension cannot be assigned separately."}
                 </p>
               ) : (
                 <>
-                  <PickTable rows={right.slice} selected={target} onSelect={setTarget} />
-                  <PageControls page={right.page} pages={right.pages} onPage={right.setPage} />
+                  <EligibleFilters
+                    search={eligibleSearch}
+                    onSearch={setEligibleSearch}
+                    userType={eligibleType}
+                    onUserType={setEligibleType}
+                    role={eligibleRole}
+                    onRole={setEligibleRole}
+                    userTypes={uniqueLabels(eligible, "user_type")}
+                    roles={uniqueLabels(eligible, "role")}
+                  />
+                  {filteredEligible.length === 0 ? (
+                    <p className="mt-3 text-slate-500">No eligible members match this search.</p>
+                  ) : (
+                    <>
+                      <PickTable name="extension-target" rows={right.slice} selected={target} onSelect={setTarget} />
+                      <PageControls page={right.page} pages={right.pages} onPage={right.setPage} />
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -547,21 +696,26 @@ function MemberTable({ rows, extra }: { rows: ExtensionHolder[]; extra?: (person
 }
 
 function PickTable<T extends Person>({
+  name,
   rows,
   selected,
   onSelect,
+  selectable,
   marker,
 }: {
+  name: string;
   rows: T[];
   selected: string;
   onSelect: (username: string) => void;
+  selectable?: (person: T) => boolean;
   marker?: (person: T) => string;
 }) {
   return (
     <Table className="mt-3 w-full text-left text-sm">
       <thead className="text-slate-500">
         <tr>
-          <th className="py-2 pr-3">Name</th>
+          <th className="w-10 py-2 pr-3">Select</th>
+          <th className="pr-3">Name</th>
           <th className="pr-3">Username</th>
           <th className="pr-3">User type</th>
           <th className="pr-3">Role</th>
@@ -571,13 +725,25 @@ function PickTable<T extends Person>({
       <tbody>
         {rows.map((person) => {
           const active = person.username === selected;
+          const enabled = selectable ? selectable(person) : true;
           return (
-            <tr key={person.username} className={`border-t border-slate-100 ${active ? "bg-sky-50" : ""}`}>
+            <tr
+              key={person.username}
+              className={`border-t border-slate-100 ${active ? "bg-sky-50" : ""} ${enabled ? "cursor-pointer" : "opacity-50"}`}
+              onClick={() => { if (enabled) onSelect(person.username); }}
+            >
               <td className="py-2 pr-3">
-                <button type="button" className="text-left font-semibold text-accent" onClick={() => onSelect(person.username)}>
-                  {person.full_name || person.username}
-                </button>
+                <input
+                  type="radio"
+                  name={name}
+                  checked={active}
+                  disabled={!enabled}
+                  aria-label={`Select ${person.full_name || person.username}`}
+                  onChange={() => onSelect(person.username)}
+                  onClick={(event) => event.stopPropagation()}
+                />
               </td>
+              <td className="pr-3 font-semibold">{person.full_name || person.username}</td>
               <td className="pr-3 font-mono">{person.username}</td>
               <td className="pr-3">{person.user_type}</td>
               <td className="pr-3">{person.role}</td>

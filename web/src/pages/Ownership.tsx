@@ -2,12 +2,14 @@ import { Table } from "../Table";
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ApiError, getOwnership, moveOwnership } from "../api";
+import { ExportButtons } from "../ExportButtons";
+import { groupColumns, itemColumns } from "../exportColumns";
 import { ConfirmDialog } from "./Confirm";
 import { buttonClass, inputClass } from "./Connection";
 import { formatDate } from "../dates";
 import { GroupTitles, sharingLabel } from "../GroupTitles";
 import { Paged } from "./paging";
-import type { ContentItem, OwnershipResult } from "../types";
+import type { ContentGroup, ContentItem, OwnershipResult } from "../types";
 
 export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
   const noun = kind === "items" ? "item" : "group";
@@ -112,7 +114,14 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
           <p className="mt-2 text-slate-600">
             Move {noun}s from <span className="font-mono">{result.owner.username}</span> to {result.target.full_name || result.target.username} (<span className="font-mono">{result.target.username}</span>).
           </p>
-          <p className="mt-1 text-slate-500">{records.length} {noun}{records.length === 1 ? "" : "s"}</p>
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-slate-500">{records.length} {noun}{records.length === 1 ? "" : "s"}</p>
+            {kind === "items" ? (
+              <ExportButtons filename={`${result.owner.username}-items`} columns={itemColumns} rows={records as ContentItem[]} />
+            ) : (
+              <ExportButtons filename={`${result.owner.username}-groups`} columns={groupColumns} rows={records as ContentGroup[]} />
+            )}
+          </div>
           {records.length ? (
             <form onSubmit={askMove} className="mt-3">
               <Paged<ContentItem | { id: string; title: string }> items={records} resetKey={`${kind}:${owner}:${target}`}>

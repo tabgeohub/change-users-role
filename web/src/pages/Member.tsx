@@ -2,6 +2,8 @@ import { Table } from "../Table";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
+import { ExportButtons } from "../ExportButtons";
+import { groupColumns, itemColumns } from "../exportColumns";
 import { ConfirmDialog } from "./Confirm";
 import { buttonClass, inputClass } from "./Connection";
 import { formatDate } from "../dates";
@@ -256,7 +258,10 @@ export function MemberPage() {
               ))}
             </div>
               <div id="member-items-panel" role="tabpanel" aria-labelledby="member-items-tab" tabIndex={0} hidden={contentTab !== "items"} className="mt-4 min-w-0">
-                <p className="mb-3 text-sm text-slate-500">{reassign.includes("items") ? "These items must be reassigned before applying the selected user type or role." : "Items currently owned by this member."}</p>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-slate-500">{reassign.includes("items") ? "These items must be reassigned before applying the selected user type or role." : "Items currently owned by this member."}</p>
+                  <ExportButtons filename={`${member.username}-items`} columns={itemColumns} rows={items} />
+                </div>
                 {items.length === 0 && <p className="empty-state">This member has no items to reassign.</p>}
                 {items.length > 0 && <Paged items={items} resetKey={member.username}>
                   {(rows) => (
@@ -284,7 +289,10 @@ export function MemberPage() {
                 </Paged>}
               </div>
               <div id="member-groups-panel" role="tabpanel" aria-labelledby="member-groups-tab" tabIndex={0} hidden={contentTab !== "groups"} className="mt-4 min-w-0">
-                <p className="mb-3 text-sm text-slate-500">{reassign.includes("groups") ? "These groups must be reassigned before applying the selected user type or role." : "Groups currently owned by this member."}</p>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-slate-500">{reassign.includes("groups") ? "These groups must be reassigned before applying the selected user type or role." : "Groups currently owned by this member."}</p>
+                  <ExportButtons filename={`${member.username}-groups`} columns={groupColumns} rows={groups} />
+                </div>
                 {groups.length === 0 && <p className="empty-state">This member has no groups to reassign.</p>}
                 {groups.length > 0 && <Paged items={groups} resetKey={member.username}>
                   {(rows) => (

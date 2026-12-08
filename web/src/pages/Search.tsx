@@ -3,6 +3,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, NavLink, useSearchParams } from "react-router-dom";
 import { ApiError, searchAll } from "../api";
 import { useSession } from "../App";
+import { ExportButtons } from "../ExportButtons";
+import { groupColumns, itemColumns, personColumns } from "../exportColumns";
 import { buttonClass, inputClass } from "./Connection";
 import { Paged } from "./paging";
 import { formatDate } from "../dates";
@@ -110,7 +112,12 @@ export function SearchPage({ kind }: { kind: Kind }) {
       {truncated && <p className="text-sm text-slate-500">User results stopped early. Refine the search to narrow the list.</p>}
       {!loading && searched && (
         <section className="overflow-x-auto panel">
-          <h2 className="text-xl font-semibold">{count} match{count === 1 ? "" : "es"}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-xl font-semibold">{count} match{count === 1 ? "" : "es"}</h2>
+            {kind === "users" && <ExportButtons filename={`search-users-${q}`} columns={personColumns} rows={people} />}
+            {kind === "items" && <ExportButtons filename={`search-items-${q}`} columns={itemColumns} rows={items} />}
+            {kind === "groups" && <ExportButtons filename={`search-groups-${q}`} columns={groupColumns} rows={groups} />}
+          </div>
           {count === 0 ? (
             <p className="mt-3 text-slate-500">{details.empty} {q}.</p>
           ) : kind === "users" ? (

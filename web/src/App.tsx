@@ -74,13 +74,23 @@ function Shell() {
         <nav id="workspace-nav" className={`workspace-nav ${menuOpen ? "is-open" : ""}`} aria-label="Main navigation">
           {navigation.map((group, index) => (index === 0 || session.can_manage) && <div className="nav-group" key={group.label}>
             <p className="nav-label">{group.label}</p>
-            {group.items.filter(([path]) => path === "/" ? !session.signed_in || session.can_manage : session.signed_in).map(([path, label, icon]) => <NavLink key={path} to={path} end className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}><NavIcon name={icon} />{label}</NavLink>)}
+            {group.items.filter(([path]) => path === "/" ? !session.signed_in : session.signed_in).map(([path, label, icon]) => <NavLink key={path} to={path} end className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}><NavIcon name={icon} />{label}</NavLink>)}
           </div>)}
         </nav>
-        <div className="sidebar-footer"><span className={`status-dot ${session.signed_in ? "connected" : ""}`} /><div>{session.signed_in ? "Portal connected" : "Not connected"}<small>{session.signed_in ? session.organization : "Sign in to your organization"}</small></div></div>
+        <div className="sidebar-footer">
+          <div className="sidebar-status">
+            <span className={`status-dot ${session.signed_in ? "connected" : ""}`} />
+            <div>{session.signed_in ? "Portal connected" : "Not connected"}<small>{session.signed_in ? session.organization : "Sign in to your organization"}</small></div>
+          </div>
+          {session.signed_in && (
+            <button type="button" className="button-secondary sidebar-disconnect" disabled={signingOut} onClick={onSignOut}>
+              {signingOut ? "Disconnecting…" : "Disconnect"}
+            </button>
+          )}
+        </div>
       </aside>
       <div className="workspace">
-        <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>{current}</strong></div>{session.signed_in ? <div className="account"><span className="avatar">{(session.full_name || session.account).slice(0, 1).toUpperCase()}</span><span className="account-name">{session.full_name || session.account}</span><button className="button-secondary" disabled={signingOut} onClick={onSignOut}>{signingOut ? "Signing out…" : "Sign out"}</button></div> : <span className="topbar-label">ArcGIS administration</span>}</header>
+        <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>{current}</strong></div>{session.signed_in ? <div className="account"><span className="avatar">{(session.full_name || session.account).slice(0, 1).toUpperCase()}</span><span className="account-name">{session.full_name || session.account}</span></div> : <span className="topbar-label">ArcGIS administration</span>}</header>
         <main id="main-content" tabIndex={-1} className="page-content"><Outlet /></main>
         <footer className="workspace-footer">ArcGIS organization workspace<span>Members · Content · Access</span></footer>
       </div>
@@ -109,7 +119,7 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route element={<Shell />}>
-            <Route path="/" element={<ConnectionPage signIn={signIn} />} />
+            <Route path="/" element={value.session.signed_in ? <Navigate to="/users/many" replace /> : <ConnectionPage signIn={signIn} />} />
             <Route path="/users" element={<Navigate to="/users/many" replace />} />
             <Route path="/users/many" element={<RequireAuth><ManyUsersPage /></RequireAuth>} />
             <Route path="/search" element={<Navigate to="/search/items" replace />} />
