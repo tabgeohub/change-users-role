@@ -6,6 +6,8 @@ export type Session = {
   full_name: string;
   user_type: string;
   role: string;
+  people_ready?: boolean;
+  people_count?: number;
 };
 
 export type Person = {

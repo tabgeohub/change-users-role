@@ -895,12 +895,77 @@ def _user_pages(gis, query, user_type=None, role=None):
     return rows, truncated
 
 
+def _org_user_pages(gis):
+    """Every organization member from portals/self/users, including license type and role."""
+    start = 1
+    seen = set()
+    rows = []
+    while start > 0 and start not in seen:
+        seen.add(start)
+        page = gis._con.post(
+            "portals/self/users",
+            {
+                "f": "json",
+                "start": start,
+                "num": 100,
+                "sortField": "username",
+                "sortOrder": "asc",
+                "excludeSystemUsers": "true",
+            },
+        )
+        if not isinstance(page, dict) or page.get("error"):
+            detail = (page or {}).get("error") if isinstance(page, dict) else None
+            message = detail.get("message") if isinstance(detail, dict) else detail
+            raise RuntimeError(message or "Could not list organization members.")
+        rows.extend(item for item in (page.get("users") or page.get("results") or []) if isinstance(item, dict))
+        try:
+            start = int(page.get("nextStart", -1))
+        except (TypeError, ValueError):
+            break
+    return rows
+
+
+def _hydrate_member_row(gis, row):
+    """Fill missing license type and role from the full user record when a listing omits them."""
+    if row.get("userLicenseTypeId") and (row.get("roleId") or row.get("role")):
+        return row
+    username = str(row.get("username") or "").strip()
+    if not username:
+        return row
+    try:
+        user = gis.users.get(username)
+    except Exception:
+        return row
+    if user is None:
+        return row
+    enriched = dict(row)
+    for field in ("id", "fullName", "userLicenseTypeId", "roleId", "role"):
+        value = getattr(user, field, None)
+        if value is None and hasattr(user, "get"):
+            try:
+                value = user.get(field)
+            except Exception:
+                value = None
+        if value and not enriched.get(field):
+            enriched[field] = value
+    return enriched
+
+
 def _person_from_dict(record, type_names, role_names):
     username = str(record.get("username") or "").strip()
     if not username:
         return None
-    type_id = record.get("userLicenseTypeId") or ""
-    role_id = record.get("roleId") or record.get("role") or ""
+    type_id = record.get("userLicenseTypeId") or record.get("userType") or ""
+    role_id = record.get("roleId") or ""
+    if not role_id:
+        role_value = record.get("role") or ""
+        # Built-in role names sometimes arrive without a roleId.
+        if role_value in BUILTIN_ROLES:
+            role_id = role_value
+        elif role_value in BUILTIN_ROLES.values():
+            role_id = next(key for key, name in BUILTIN_ROLES.items() if name == role_value)
+        else:
+            role_id = role_value
     return {
         "id": record.get("id") or username,
         "username": username,
@@ -935,11 +1000,11 @@ def _person_matches(person, text):
 
 
 def search_members(gis, text):
-    """Members whose username, id, name, user type, or role matches the text."""
+    """Members from the cached org list. Empty text returns every member."""
     text = (text or "").strip()
-    if not text:
-        return [], False
-    people = [person for person in org_people(gis) if _person_matches(person, text)]
+    people = list(org_people(gis))
+    if text:
+        people = [person for person in people if _person_matches(person, text)]
     people.sort(key=lambda person: ((person.get("full_name") or person["username"]).lower(), person["username"].lower()))
     truncated = False
     if _SEARCH_LIMIT >= 0 and len(people) > _SEARCH_LIMIT:
@@ -1081,7 +1146,7 @@ def _forget_owned(username):
 
 
 def _load_org_people(gis):
-    """Fetch every organization member once and keep them for this portal connection."""
+    """Fetch every organization member once, with user type and role, and keep them for this portal."""
     portal = session.get("portal_url") or ""
     try:
         user_types, roles = license_inventory(gis, detailed=False)
@@ -1090,17 +1155,29 @@ def _load_org_people(gis):
     type_names = {**FALLBACK_USER_TYPES, **{item["id"]: item["name"] for item in user_types}}
     role_names = {**BUILTIN_ROLES, **{item["id"]: item["name"] for item in roles}}
     try:
-        rows, _truncated = _user_pages(gis, "")
+        rows = _org_user_pages(gis)
     except Exception:
-        app.logger.warning("Could not load organization members", exc_info=True)
-        rows = []
+        app.logger.warning("portals/self/users failed; falling back to community user search", exc_info=True)
+        rows, _truncated = _user_pages(gis, "")
+    incomplete = [
+        row for row in rows
+        if isinstance(row, dict) and row.get("username") and (
+            not row.get("userLicenseTypeId") or not (row.get("roleId") or row.get("role"))
+        )
+    ]
+    if incomplete:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            enriched = list(pool.map(lambda row: _hydrate_member_row(gis, row), incomplete))
+        by_name = {str(row.get("username") or "").lower(): row for row in enriched}
+        rows = [
+            by_name.get(str(row.get("username") or "").lower(), row) if isinstance(row, dict) else row
+            for row in rows
+        ]
     people = []
     seen = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
-        if not row.get("userLicenseTypeId") and row.get("userType"):
-            row = {**row, "userLicenseTypeId": row.get("userType")}
         person = _person_from_dict(row, type_names, role_names)
         if not person:
             continue
@@ -1457,6 +1534,8 @@ def _empty_session():
         "full_name": "",
         "user_type": "",
         "role": "",
+        "people_ready": False,
+        "people_count": 0,
     }
 
 
@@ -1464,6 +1543,8 @@ def public_session():
     if not session.get("signed_in"):
         return _empty_session()
     summary = session.get("summary") or {}
+    portal = session.get("portal_url") or ""
+    people = _people_cache.get(portal)
     return {
         "signed_in": True,
         "can_manage": not session.get("is_viewer"),
@@ -1472,6 +1553,8 @@ def public_session():
         "full_name": summary.get("full_name") or "",
         "user_type": summary.get("user_type") or "",
         "role": summary.get("role") or "",
+        "people_ready": people is not None,
+        "people_count": len(people or []),
     }
 
 
@@ -1554,14 +1637,45 @@ def api_session():
             return jsonify({"error": "This account is not in the background account's organization."}), 403
         remember_person(user_gis, portal_url, username)
         try:
-            _load_org_people(actor)
-        except Exception:
+            people = _load_org_people(actor)
+        except Exception as exc:
             app.logger.warning("Could not preload organization members after sign-in", exc_info=True)
-        return jsonify(public_session())
+            _forget_people()
+            session.clear()
+            return jsonify({"error": f"Could not load organization members. {exc}"}), 502
+        payload = public_session()
+        payload["people_ready"] = True
+        payload["people_count"] = len(people)
+        return jsonify(payload)
 
     if not session.get("signed_in"):
         return jsonify(_empty_session())
-    return jsonify(public_session())
+    gis, error = require_gis()
+    if error is not None:
+        return error
+    try:
+        people = org_people(gis)
+    except Exception as exc:
+        app.logger.warning("Could not restore organization members for the session", exc_info=True)
+        _forget_people()
+        session.clear()
+        return jsonify({"error": f"Could not load organization members. {exc}", **_empty_session()}), 502
+    payload = public_session()
+    payload["people_ready"] = True
+    payload["people_count"] = len(people)
+    return jsonify(payload)
+
+
+@app.route("/api/people")
+def api_people():
+    gis, error = require_gis()
+    if error is not None:
+        return error
+    try:
+        people = org_people(gis)
+    except Exception as exc:
+        return jsonify({"error": f"Could not load organization members. {exc}"}), 502
+    return jsonify({"people": people, "count": len(people)})
 
 
 @app.route("/api/users")
@@ -1573,7 +1687,7 @@ def api_users():
     username = (request.args.get("username") or "").strip()
     text = query or username
     include_details = request.args.get("details") == "1"
-    people, truncated = search_members(gis, text) if text else ([], False)
+    people, truncated = search_members(gis, text)
     person = None
     if username:
         person = next((item for item in people if item["username"].lower() == username.lower()), None)

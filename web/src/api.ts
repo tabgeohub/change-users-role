@@ -54,6 +54,8 @@ export const emptySession: Session = {
   full_name: "",
   user_type: "",
   role: "",
+  people_ready: false,
+  people_count: 0,
 };
 
 export function getSession(signal?: AbortSignal) {
@@ -82,6 +84,10 @@ export function searchAll(text: string, kind: "users" | "items" | "groups", sign
     groups: ContentGroup[];
     truncated: boolean;
   }>(`/api/search?${query}`, { signal });
+}
+
+export function getPeople(signal?: AbortSignal) {
+  return request<{ people: Person[]; count: number }>("/api/people", { signal });
 }
 
 export function searchUser(text: string, signal?: AbortSignal, options?: { username?: string; details?: boolean }) {

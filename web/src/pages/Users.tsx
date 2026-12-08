@@ -1,7 +1,7 @@
 import { Table } from "../Table";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ApiError, searchUser } from "../api";
+import { ApiError, getPeople, searchUser } from "../api";
 import { useSession } from "../App";
 import { ExportButtons } from "../ExportButtons";
 import type { ExportColumn } from "../export";
@@ -13,6 +13,13 @@ import { Paged } from "./paging";
 import type { ContentGroup, ContentItem, Person } from "../types";
 
 const searchHint = "Username, name, id, user type, or role";
+
+function personMatches(person: Person, text: string) {
+  const needle = text.trim().toLowerCase();
+  if (!needle) return true;
+  return [person.full_name, person.username, person.id, person.user_type, person.user_type_id, person.role, person.role_id]
+    .some((value) => String(value || "").toLowerCase().includes(needle));
+}
 
 export function UsersPage() {
   const { session } = useSession();
@@ -161,40 +168,29 @@ export function ManyUsersPage() {
   const q = params.get("q") ?? "";
   const [draft, setDraft] = useState(q);
   const [people, setPeople] = useState<Person[]>([]);
-  const [truncated, setTruncated] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [searched, setSearched] = useState(false);
+  const filtered = useMemo(() => people.filter((person) => personMatches(person, draft)), [people, draft]);
 
   useEffect(() => {
     setDraft(q);
   }, [q]);
 
   useEffect(() => {
-    if (!q) {
-      setPeople([]);
-      setTruncated(false);
-      setSearched(false);
-      return;
-    }
     const controller = new AbortController();
     setLoading(true);
     setError("");
-    searchUser(q, controller.signal)
-      .then((result) => {
-        setPeople(result.people || []);
-        setTruncated(!!result.truncated);
-        setSearched(true);
-      })
+    getPeople(controller.signal)
+      .then((result) => setPeople(result.people || []))
       .catch((exc) => {
         if (controller.signal.aborted) return;
-        setError(exc instanceof ApiError ? exc.message : "Could not search.");
+        setError(exc instanceof ApiError ? exc.message : "Could not load members.");
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [q]);
+  }, []);
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -204,23 +200,37 @@ export function ManyUsersPage() {
 
   return (
     <>
-      <SearchPanel title="Find users" text="Search returns every matching member." draft={draft} onDraft={setDraft} onSubmit={onSubmit} />
-      {!q && <div className="empty-state"><h3>Start with a member</h3><p>Search by name, username, ID, user type, or role to find members in your organization.</p></div>}
+      <SearchPanel
+        title="Find users"
+        text="Every organization member loaded at connection. Search filters this list by name, username, id, user type, or role."
+        draft={draft}
+        onDraft={setDraft}
+        onSubmit={onSubmit}
+        required={false}
+      />
       {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      {loading && <p className="text-slate-500">Searching…</p>}
-      {!loading && searched && people.length === 0 && <p className="panel text-slate-500">No members match {q}.</p>}
-      {truncated && <p className="text-sm text-slate-500">Showing the first {people.length} matches. Refine the search to narrow the list.</p>}
-      {!loading && people.length > 0 && <PeopleTable people={people} resetKey={q} canManage={session.can_manage} />}
+      {loading && <p className="text-slate-500">Loading members…</p>}
+      {!loading && !error && people.length === 0 && <p className="panel text-slate-500">No members were loaded for this organization.</p>}
+      {!loading && !error && people.length > 0 && filtered.length === 0 && <p className="panel text-slate-500">No members match {draft.trim()}.</p>}
+      {!loading && filtered.length > 0 && (
+        <PeopleTable
+          people={filtered}
+          resetKey={draft}
+          canManage={session.can_manage}
+          subtitle={draft.trim() ? `${filtered.length} of ${people.length} members` : undefined}
+        />
+      )}
     </>
   );
 }
 
-function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
+function SearchPanel({ title, text, draft, onDraft, onSubmit, required = true }: {
   title: string;
   text: string;
   draft: string;
   onDraft: (value: string) => void;
   onSubmit: (event: FormEvent) => void;
+  required?: boolean;
 }) {
   return (
     <section className="panel">
@@ -229,7 +239,7 @@ function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
       <form onSubmit={onSubmit} className="mt-4 flex flex-wrap items-end gap-3">
         <label className="grid min-w-0 basis-64 flex-1 gap-1 text-sm font-semibold">
           Search
-          <input required value={draft} placeholder={searchHint} onChange={(event) => onDraft(event.target.value)} className={inputClass} />
+          <input required={required} value={draft} placeholder={searchHint} onChange={(event) => onDraft(event.target.value)} className={inputClass} />
         </label>
         <button type="submit" className={buttonClass}>Search</button>
       </form>
@@ -237,11 +247,14 @@ function SearchPanel({ title, text, draft, onDraft, onSubmit }: {
   );
 }
 
-function PeopleTable({ people, resetKey, canManage, onChoose }: { people: Person[]; resetKey: string; canManage: boolean; onChoose?: (person: Person) => void }) {
+function PeopleTable({ people, resetKey, canManage, onChoose, subtitle }: { people: Person[]; resetKey: string; canManage: boolean; onChoose?: (person: Person) => void; subtitle?: string }) {
   return (
     <section className="overflow-x-auto panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold">{people.length} member{people.length === 1 ? "" : "s"}</h2>
+        <div>
+          <h2 className="text-xl font-semibold">{people.length} member{people.length === 1 ? "" : "s"}</h2>
+          {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
+        </div>
         <ExportButtons filename="members" columns={personColumns} rows={people} />
       </div>
       <Paged items={people} resetKey={resetKey}>

@@ -62,8 +62,9 @@ export function ConnectionPage({ signIn }: { signIn: (portal: string, username: 
           </Field>
           {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
           <button type="submit" disabled={pending} className={buttonClass}>
-            {pending ? "Connecting…" : "Connect to portal"}
+            {pending ? "Connecting and loading members…" : "Connect to portal"}
           </button>
+          {pending && <p className="text-sm text-slate-500">The workspace opens after every member, user type, and role is loaded.</p>}
         </form>
         <p className="connection-note">Viewers can search members, items, and groups. Management tools are available to other user types. Portal actions use the configured background account.</p>
       </section>
