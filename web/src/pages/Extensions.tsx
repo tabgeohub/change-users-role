@@ -9,7 +9,7 @@ import { buttonClass, inputClass } from "./Connection";
 import { PageControls, usePaged } from "./paging";
 
 const PAGE = 10;
-type View = "info" | "users" | "switch";
+type View = "info" | "users" | "add" | "switch";
 
 export function ExtensionsPage() {
   const [view, setView] = useState<View>("users");
@@ -36,6 +36,10 @@ export function ExtensionsPage() {
 
   const selected = extensions.find((item) => item.id === selectedId) || null;
 
+  function onExtensionChanged(next: PortalExtension) {
+    setExtensions((current) => current.map((item) => (item.id === next.id ? next : item)));
+  }
+
   return (
     <section className="panel">
       <h2 className="text-xl font-semibold">Extensions (add-ons)</h2>
@@ -44,6 +48,7 @@ export function ExtensionsPage() {
       </p>
       <div className="mt-4 flex gap-2" role="tablist">
         <TabButton active={view === "users"} onClick={() => setView("users")}>Users</TabButton>
+        <TabButton active={view === "add"} onClick={() => setView("add")}>Add</TabButton>
         <TabButton active={view === "switch"} onClick={() => setView("switch")}>Switch</TabButton>
         <TabButton active={view === "info"} onClick={() => setView("info")}>Info</TabButton>
       </div>
@@ -52,11 +57,14 @@ export function ExtensionsPage() {
       {!loading && !error && extensions.length === 0 && <p className="mt-4 text-slate-500">This portal has no extensions.</p>}
       {!loading && !error && extensions.length > 0 && view === "info" && <InfoTab extensions={extensions} />}
       {!loading && !error && extensions.length > 0 && view === "users" && (
-        <UsersTab
+        <UsersTab extensions={extensions} selectedId={selectedId} onSelect={setSelectedId} />
+      )}
+      {!loading && !error && extensions.length > 0 && view === "add" && selected && (
+        <AddTab
           extensions={extensions}
-          selectedId={selectedId}
+          selected={selected}
           onSelect={setSelectedId}
-          onChanged={(next) => setExtensions((current) => current.map((item) => (item.id === next.id ? next : item)))}
+          onChanged={onExtensionChanged}
         />
       )}
       {!loading && !error && extensions.length > 0 && view === "switch" && selected && (
@@ -64,7 +72,7 @@ export function ExtensionsPage() {
           extensions={extensions}
           selected={selected}
           onSelect={setSelectedId}
-          onMoved={(next) => setExtensions((current) => current.map((item) => (item.id === next.id ? next : item)))}
+          onMoved={onExtensionChanged}
         />
       )}
     </section>
@@ -107,43 +115,28 @@ function ExtensionButtons({
   extensions,
   selectedId,
   onSelect,
-  onAdd,
 }: {
   extensions: PortalExtension[];
   selectedId: string;
   onSelect: (id: string) => void;
-  onAdd?: (ext: PortalExtension) => void;
 }) {
   return (
     <div className="mt-4 flex flex-wrap gap-2">
       {extensions.map((ext) => {
         const active = ext.id === selectedId;
         return (
-          <div key={ext.id} className="flex items-stretch">
-            <button
-              type="button"
-              onClick={() => onSelect(ext.id)}
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${onAdd && active ? "rounded-r-none border-r-0" : ""} ${active ? "border-accent bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
-            >
-              <ExtensionIcon ext={ext} />
-              <span>
-                <span className="block font-semibold">{ext.name}</span>
-                <span className="block text-xs font-normal text-slate-500">{remainingLabel(ext)}</span>
-              </span>
-            </button>
-            {onAdd && active && (
-              <button
-                type="button"
-                aria-label={`Add ${ext.name} to an eligible member`}
-                title={canAssign(ext) ? `Add ${ext.name}` : assignHint(ext)}
-                disabled={!canAssign(ext)}
-                onClick={() => onAdd(ext)}
-                className="grid w-11 place-items-center rounded-r-lg border border-accent bg-accent text-2xl font-semibold leading-none text-white hover:bg-accent-strong disabled:opacity-40"
-              >
-                +
-              </button>
-            )}
-          </div>
+          <button
+            key={ext.id}
+            type="button"
+            onClick={() => onSelect(ext.id)}
+            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left ${active ? "border-accent bg-sky-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+          >
+            <ExtensionIcon ext={ext} />
+            <span>
+              <span className="block font-semibold">{ext.name}</span>
+              <span className="block text-xs font-normal text-slate-500">{remainingLabel(ext)}</span>
+            </span>
+          </button>
         );
       })}
     </div>
@@ -297,40 +290,16 @@ function UsersTab({
   extensions,
   selectedId,
   onSelect,
-  onChanged,
 }: {
   extensions: PortalExtension[];
   selectedId: string;
   onSelect: (id: string) => void;
-  onChanged: (ext: PortalExtension) => void;
 }) {
   const selected = extensions.find((item) => item.id === selectedId) || null;
   const [holders, setHolders] = useState<ExtensionHolder[]>([]);
-  const [eligible, setEligible] = useState<Person[]>([]);
-  const [adding, setAdding] = useState(false);
-  const [candidate, setCandidate] = useState<Person | null>(null);
-  const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [eligibleSearch, setEligibleSearch] = useState("");
-  const [eligibleType, setEligibleType] = useState("");
-  const [eligibleRole, setEligibleRole] = useState("");
-  const filteredEligible = useMemo(
-    () => filterPeople(eligible, eligibleSearch, eligibleType, eligibleRole),
-    [eligible, eligibleSearch, eligibleType, eligibleRole],
-  );
   const paging = usePaged(holders, selectedId, PAGE);
-  const eligiblePaging = usePaged(filteredEligible, `${selectedId}:add:${eligibleSearch}:${eligibleType}:${eligibleRole}`, PAGE);
-
-  useEffect(() => {
-    setAdding(false);
-    setCandidate(null);
-    setNotice("");
-    setEligibleSearch("");
-    setEligibleType("");
-    setEligibleRole("");
-  }, [selectedId]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -338,10 +307,7 @@ function UsersTab({
     setLoading(true);
     setError("");
     getExtensionUsers(selectedId, controller.signal)
-      .then((result) => {
-        setHolders(result.holders);
-        setEligible(result.eligible);
-      })
+      .then((result) => setHolders(result.holders))
       .catch((exc) => {
         if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load members.");
       })
@@ -351,41 +317,11 @@ function UsersTab({
     return () => controller.abort();
   }, [selectedId]);
 
-  async function onAssign() {
-    if (!selected || !candidate) return;
-    setPending(true);
-    setError("");
-    setNotice("");
-    try {
-      const result = await assignExtension(selected.id, candidate.username);
-      setHolders(result.holders);
-      setEligible(result.eligible);
-      onChanged(result.extension);
-      setCandidate(null);
-      setNotice(result.message || `Added ${selected.name}.`);
-      if (!canAssign(result.extension)) setAdding(false);
-    } catch (exc) {
-      setError(exc instanceof ApiError ? exc.message : "Could not add the license.");
-      setCandidate(null);
-    } finally {
-      setPending(false);
-    }
-  }
-
   return (
     <>
-      <ExtensionButtons
-        extensions={extensions}
-        selectedId={selectedId}
-        onSelect={onSelect}
-        onAdd={(ext) => {
-          onSelect(ext.id);
-          setAdding(true);
-        }}
-      />
+      <ExtensionButtons extensions={extensions} selectedId={selectedId} onSelect={onSelect} />
       {loading && <p className="mt-4 text-slate-500">Loading members…</p>}
       {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
-      {notice && <p role="status" className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
       {!loading && !error && (
         <div className="mt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -407,17 +343,99 @@ function UsersTab({
           )}
         </div>
       )}
-      {!loading && adding && selected && (
+    </>
+  );
+}
+
+function AddTab({
+  extensions,
+  selected,
+  onSelect,
+  onChanged,
+}: {
+  extensions: PortalExtension[];
+  selected: PortalExtension;
+  onSelect: (id: string) => void;
+  onChanged: (ext: PortalExtension) => void;
+}) {
+  const [eligible, setEligible] = useState<Person[]>([]);
+  const [candidate, setCandidate] = useState<Person | null>(null);
+  const [pending, setPending] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [eligibleSearch, setEligibleSearch] = useState("");
+  const [eligibleType, setEligibleType] = useState("");
+  const [eligibleRole, setEligibleRole] = useState("");
+  const filteredEligible = useMemo(
+    () => filterPeople(eligible, eligibleSearch, eligibleType, eligibleRole),
+    [eligible, eligibleSearch, eligibleType, eligibleRole],
+  );
+  const eligiblePaging = usePaged(filteredEligible, `${selected.id}:add:${eligibleSearch}:${eligibleType}:${eligibleRole}`, PAGE);
+
+  useEffect(() => {
+    setCandidate(null);
+    setNotice("");
+    setEligibleSearch("");
+    setEligibleType("");
+    setEligibleRole("");
+  }, [selected.id]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    getExtensionUsers(selected.id, controller.signal)
+      .then((result) => setEligible(result.eligible))
+      .catch((exc) => {
+        if (!controller.signal.aborted) setError(exc instanceof ApiError ? exc.message : "Could not load members.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [selected.id]);
+
+  async function onAssign() {
+    if (!candidate) return;
+    setPending(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await assignExtension(selected.id, candidate.username);
+      setEligible(result.eligible);
+      onChanged(result.extension);
+      setCandidate(null);
+      setNotice(result.message || `Added ${selected.name}.`);
+    } catch (exc) {
+      setError(exc instanceof ApiError ? exc.message : "Could not add the license.");
+      setCandidate(null);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <>
+      <ExtensionButtons extensions={extensions} selectedId={selected.id} onSelect={onSelect} />
+      {loading && <p className="mt-4 text-slate-500">Loading eligible members…</p>}
+      {error && <p role="alert" className="mt-4 rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
+      {notice && <p role="status" className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-emerald-800">{notice}</p>}
+      {!loading && !error && (
         <div className="mt-4 rounded-lg border border-slate-200 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="font-semibold">Add {selected.name} to an eligible member</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <ExportButtons filename={`${selected.name}-eligible`} columns={personColumns} rows={filteredEligible} />
-              <button type="button" onClick={() => setAdding(false)} className="text-sm font-semibold text-slate-600">Close</button>
+            <div>
+              <h3 className="font-semibold">Add {selected.name}</h3>
+              <p className="mt-1 text-sm text-slate-500">
+                {canAssign(selected) ? "Choose an eligible member to receive this add-on." : assignHint(selected)}
+              </p>
             </div>
+            <ExportButtons filename={`${selected.name}-eligible`} columns={personColumns} rows={filteredEligible} />
           </div>
-          {eligible.length === 0 ? (
-            <p className="mt-2 text-slate-500">No member has a user type and role that can receive this extension.</p>
+          {!canAssign(selected) ? (
+            <p className="mt-3 text-slate-500">{assignHint(selected)}</p>
+          ) : eligible.length === 0 ? (
+            <p className="mt-3 text-slate-500">No member has a user type and role that can receive this extension.</p>
           ) : (
             <>
               <EligibleFilters
@@ -453,7 +471,7 @@ function UsersTab({
                           <td className="pr-3">{person.user_type}</td>
                           <td className="pr-3">{person.role}</td>
                           <td className="py-2 text-right">
-                            <button type="button" disabled={pending || !canAssign(selected)} onClick={() => setCandidate(person)} className="font-semibold text-accent disabled:opacity-40">
+                            <button type="button" disabled={pending} onClick={() => setCandidate(person)} className="font-semibold text-accent disabled:opacity-40">
                               Add
                             </button>
                           </td>
@@ -468,7 +486,7 @@ function UsersTab({
           )}
         </div>
       )}
-      {candidate && selected && (
+      {candidate && (
         <ConfirmDialog
           title="Add license"
           confirmLabel="Add license"
