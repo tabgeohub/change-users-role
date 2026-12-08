@@ -170,7 +170,7 @@ export function ManyUsersPage() {
   const [people, setPeople] = useState<Person[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const filtered = useMemo(() => people.filter((person) => personMatches(person, draft)), [people, draft]);
+  const filtered = useMemo(() => people.filter((person) => personMatches(person, q)), [people, q]);
 
   useEffect(() => {
     setDraft(q);
@@ -202,7 +202,7 @@ export function ManyUsersPage() {
     <>
       <SearchPanel
         title="Find users"
-        text="Every organization member loaded at connection. Search filters this list by name, username, id, user type, or role."
+        text="All organization members are listed below, 20 per page. Search filters this list by name, username, id, user type, or role."
         draft={draft}
         onDraft={setDraft}
         onSubmit={onSubmit}
@@ -211,13 +211,13 @@ export function ManyUsersPage() {
       {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-red-800">{error}</p>}
       {loading && <p className="text-slate-500">Loading members…</p>}
       {!loading && !error && people.length === 0 && <p className="panel text-slate-500">No members were loaded for this organization.</p>}
-      {!loading && !error && people.length > 0 && filtered.length === 0 && <p className="panel text-slate-500">No members match {draft.trim()}.</p>}
-      {!loading && filtered.length > 0 && (
+      {!loading && !error && people.length > 0 && filtered.length === 0 && <p className="panel text-slate-500">No members match {q}.</p>}
+      {!loading && people.length > 0 && filtered.length > 0 && (
         <PeopleTable
           people={filtered}
-          resetKey={draft}
+          resetKey={q || "all"}
           canManage={session.can_manage}
-          subtitle={draft.trim() ? `${filtered.length} of ${people.length} members` : undefined}
+          subtitle={q.trim() ? `${filtered.length} of ${people.length} members · 20 per page` : `${people.length} members · 20 per page`}
         />
       )}
     </>
@@ -257,7 +257,7 @@ function PeopleTable({ people, resetKey, canManage, onChoose, subtitle }: { peop
         </div>
         <ExportButtons filename="members" columns={personColumns} rows={people} />
       </div>
-      <Paged items={people} resetKey={resetKey}>
+      <Paged items={people} resetKey={resetKey} pageSize={20}>
         {(rows) => (
           <Table className="mt-3 w-full text-left text-sm">
             <thead className="text-slate-500">

@@ -114,7 +114,7 @@ export function App() {
     return <p className="p-8 text-slate-500">Loading…</p>;
   }
 
-  if (value.session.signed_in && !value.session.people_ready) {
+  if (value.session.signed_in && value.session.people_ready === false) {
     return <p className="p-8 text-slate-500">Loading organization members…</p>;
   }
 

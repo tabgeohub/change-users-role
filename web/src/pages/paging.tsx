@@ -36,8 +36,8 @@ export function PageControls({ page, pages, onPage }: { page: number; pages: num
   );
 }
 
-export function Paged<T>({ items, resetKey, children }: { items: T[]; resetKey: string; children: (rows: T[]) => ReactNode }) {
-  const paging = usePaged(items, resetKey);
+export function Paged<T>({ items, resetKey, pageSize = PAGE_SIZE, children }: { items: T[]; resetKey: string; pageSize?: number; children: (rows: T[]) => ReactNode }) {
+  const paging = usePaged(items, resetKey, pageSize);
   return (
     <>
       {children(paging.slice)}
