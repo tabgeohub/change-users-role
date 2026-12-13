@@ -3,16 +3,15 @@ import { ApiError } from "../api";
 import { useSession } from "../App";
 import type { Session } from "../types";
 
-const portalUrls = [
-  "https://ont-age.intranet.rijkswaterstaat.nl/portal",
-  "https://tst-age.intranet.rijkswaterstaat.nl/portal",
-  "https://acc-age.intranet.rijkswaterstaat.nl/portal",
-  "https://age.intranet.rijkswaterstaat.nl/portal",
+const portalOptions = [
+  { label: "Development", url: "https://ont-age.intranet.rijkswaterstaat.nl/portal" },
+  { label: "Test", url: "https://tst-age.intranet.rijkswaterstaat.nl/portal" },
+  { label: "Acceptance", url: "https://acc-age.intranet.rijkswaterstaat.nl/portal" },
 ];
 
 export function ConnectionPage({ signIn }: { signIn: (portal: string, username: string, password: string) => Promise<Session> }) {
   const { session, setSession } = useSession();
-  const [portalUrl, setPortalUrl] = useState(portalUrls[0]);
+  const [portalUrl, setPortalUrl] = useState(portalOptions[0].url);
   const [username, setUsername] = useState(session.account);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -45,8 +44,8 @@ export function ConnectionPage({ signIn }: { signIn: (portal: string, username: 
         <form onSubmit={onSubmit} className="mt-4 grid gap-3">
           <Field label="Portal URL">
             <select required value={portalUrl} onChange={(event) => setPortalUrl(event.target.value)} className={inputClass}>
-              {portalUrls.map((url) => (
-                <option key={url} value={url}>{["Development", "Test", "Acceptance", "Production"][portalUrls.indexOf(url)]}</option>
+              {portalOptions.map((option) => (
+                <option key={option.url} value={option.url}>{option.label}</option>
               ))}
             </select>
           </Field>

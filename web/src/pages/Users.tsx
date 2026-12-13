@@ -211,7 +211,7 @@ export function ManyUsersPage() {
   );
 }
 
-function SearchPanel({ title, text, draft, onDraft, onSubmit, required = true }: {
+export function SearchPanel({ title, text, draft, onDraft, onSubmit, required = true }: {
   title: string;
   text: string;
   draft: string;
@@ -234,7 +234,7 @@ function SearchPanel({ title, text, draft, onDraft, onSubmit, required = true }:
   );
 }
 
-function PeopleTable({ people, resetKey, canManage, onChoose, subtitle }: { people: Person[]; resetKey: string; canManage: boolean; onChoose?: (person: Person) => void; subtitle?: string }) {
+export function PeopleTable({ people, resetKey, canManage, onChoose, subtitle }: { people: Person[]; resetKey: string; canManage: boolean; onChoose?: (person: Person) => void; subtitle?: string }) {
   return (
     <section className="overflow-x-auto panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -254,7 +254,7 @@ function PeopleTable({ people, resetKey, canManage, onChoose, subtitle }: { peop
                 <th className="pr-3">Id</th>
                 <th className="pr-3">Type</th>
                 <th className="pr-3">Role</th>
-                {canManage && <th />}
+                {(canManage || onChoose) && <th />}
               </tr>
             </thead>
             <tbody>
@@ -271,7 +271,12 @@ function PeopleTable({ people, resetKey, canManage, onChoose, subtitle }: { peop
                   <td className="pr-3 font-mono">{person.id || person.username}</td>
                   <td className="pr-3">{person.user_type}</td>
                   <td className="pr-3">{person.role}</td>
-                  {canManage && (
+                  {onChoose && (
+                    <td className="py-2 text-right">
+                      <button type="button" className="text-accent" onClick={() => onChoose(person)}>Choose</button>
+                    </td>
+                  )}
+                  {canManage && !onChoose && (
                     <td className="py-2 text-right">
                       <Link className="text-accent" to={`/users/${encodeURIComponent(person.username)}`}>Change</Link>
                     </td>

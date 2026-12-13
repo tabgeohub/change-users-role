@@ -8,6 +8,7 @@ export type Session = {
   role: string;
   people_ready?: boolean;
   people_count?: number;
+  dummy_username?: string;
 };
 
 export type Person = {
@@ -20,6 +21,16 @@ export type Person = {
   role_id?: string;
 };
 
+export type GroupRecipient = Person & {
+  group_role?: string;
+};
+
+export type ItemRecipients = {
+  groups: { id: string; title: string }[];
+  managers: GroupRecipient[];
+  members: GroupRecipient[];
+};
+
 export type ContentItem = {
   id: string;
   title: string;
@@ -29,6 +40,7 @@ export type ContentItem = {
   modified: number | null;
   access: string;
   groups: string[];
+  rollback?: { old_owner: string; old_folder: string; date: string } | null;
 };
 
 export type ContentGroup = {

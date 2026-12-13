@@ -3,6 +3,7 @@ import type {
   ContentItem,
   ExtensionHolder,
   LicenseOption,
+  ItemRecipients,
   MemberRecord,
   OwnershipResult,
   Person,
@@ -56,6 +57,7 @@ export const emptySession: Session = {
   role: "",
   people_ready: false,
   people_count: 0,
+  dummy_username: "dummy",
 };
 
 export function getSession(signal?: AbortSignal) {
@@ -109,10 +111,15 @@ export function getMember(username: string, signal?: AbortSignal) {
   return request<MemberDetail>(`/api/members/${encodeURIComponent(username)}`, { signal });
 }
 
-export function reassignMemberContent(username: string, target: string, kinds: ("items" | "groups")[]) {
+export function reassignMemberContent(
+  username: string,
+  target: string,
+  kinds: ("items" | "groups")[],
+  ids?: { item_ids?: string[]; group_ids?: string[] },
+) {
   return request<{ ok: boolean; message: string; item_count: number; group_count: number; items: ContentItem[]; groups: ContentGroup[] }>(
     `/api/members/${encodeURIComponent(username)}/reassign`,
-    { method: "POST", body: JSON.stringify({ target, kinds }) },
+    { method: "POST", body: JSON.stringify({ target, kinds, item_ids: ids?.item_ids || [], group_ids: ids?.group_ids || [] }) },
   );
 }
 
@@ -157,8 +164,9 @@ export function getCatalog(signal?: AbortSignal) {
   return request<{ user_types: LicenseOption[]; roles: LicenseOption[] }>("/api/catalog", { signal });
 }
 
-export function getOwnership(kind: "items" | "groups", owner: string, target: string, signal?: AbortSignal) {
-  const query = new URLSearchParams({ owner, target });
+export function getOwnership(kind: "items" | "groups", owner: string, target?: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ owner });
+  if (target) query.set("target", target);
   return request<OwnershipResult>(`/api/${kind}?${query}`, { signal });
 }
 
@@ -166,5 +174,17 @@ export function moveOwnership(kind: "items" | "groups", owner: string, target: s
   return request<OwnershipResult>(`/api/${kind}`, {
     method: "POST",
     body: JSON.stringify({ owner, target, ids }),
+  });
+}
+
+export function getItemRecipients(owner: string, ids: string[], signal?: AbortSignal) {
+  const query = new URLSearchParams({ owner, ids: ids.join(",") });
+  return request<ItemRecipients>(`/api/items/recipients?${query}`, { signal });
+}
+
+export function rollbackOwnership(owner: string, ids: string[]) {
+  return request<OwnershipResult>("/api/items/rollback", {
+    method: "POST",
+    body: JSON.stringify({ owner, ids }),
   });
 }

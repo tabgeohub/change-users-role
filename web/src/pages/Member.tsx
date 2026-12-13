@@ -2,9 +2,10 @@ import { Table } from "../Table";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
+import { useSession } from "../App";
 import { ExportButtons } from "../ExportButtons";
 import { groupColumns, itemColumns } from "../exportColumns";
-import { ConfirmDialog } from "./Confirm";
+import { DestinationDialog } from "./Confirm";
 import { buttonClass, inputClass } from "./Connection";
 import { formatDate } from "../dates";
 import { GroupTitles, sharingLabel } from "../GroupTitles";
@@ -12,6 +13,8 @@ import { Paged } from "./paging";
 import type { ContentGroup, ContentItem, LicenseOption, MemberRecord } from "../types";
 
 export function MemberPage() {
+  const { session } = useSession();
+  const dummyUsername = session.dummy_username || "dummy";
   const { username = "" } = useParams();
   const [member, setMember] = useState<MemberRecord | null>(null);
   const [userTypes, setUserTypes] = useState<LicenseOption[]>([]);
@@ -28,7 +31,8 @@ export function MemberPage() {
   const [adminCount, setAdminCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
-  const [targetUser, setTargetUser] = useState("");
+  const [selectedItems, setSelectedItems] = useState<string[]>([]);
+  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [moving, setMoving] = useState(false);
   const [confirmAssign, setConfirmAssign] = useState(false);
 
@@ -48,6 +52,8 @@ export function MemberPage() {
         setGroupCount(result.group_count || 0);
         setItems(result.items || []);
         setGroups(result.groups || []);
+        setSelectedItems([]);
+        setSelectedGroups([]);
         setAdminCount(result.admin_count || 0);
       })
       .catch((exc) => {
@@ -105,29 +111,42 @@ export function MemberPage() {
     : { reasons: [], reassign: [] as ("items" | "groups")[] };
   const blockers = decision.reasons;
   const reassign = decision.reassign;
+  const moveKinds: ("items" | "groups")[] = [
+    ...(selectedItems.length ? ["items"] as const : []),
+    ...(selectedGroups.length ? ["groups"] as const : []),
+  ];
+
+  function toggleId(kind: "items" | "groups", id: string) {
+    const setSelected = kind === "items" ? setSelectedItems : setSelectedGroups;
+    setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  }
 
   function askAssign() {
-    const target = targetUser.trim();
-    if (!target || reassign.length === 0) {
-      setError("Enter the username that should receive them.");
+    if (moveKinds.length === 0) {
+      setError("Select at least one item or group.");
       return;
     }
     setError("");
     setConfirmAssign(true);
   }
 
-  async function onAssign() {
-    const target = targetUser.trim();
-    if (!target || reassign.length === 0) return;
+  async function onAssign(target: string) {
+    const nextOwner = target.trim();
+    if (!nextOwner || moveKinds.length === 0) return;
     setMoving(true);
     setError("");
     setNotice("");
     try {
-      const result = await reassignMemberContent(username, target, reassign);
+      const result = await reassignMemberContent(username, nextOwner, moveKinds, {
+        item_ids: selectedItems,
+        group_ids: selectedGroups,
+      });
       setItemCount(result.item_count);
       setGroupCount(result.group_count);
       setItems(result.items || []);
       setGroups(result.groups || []);
+      setSelectedItems([]);
+      setSelectedGroups([]);
       if (result.ok) setNotice(result.message);
       else setError(result.message || "Could not assign them.");
     } catch (exc) {
@@ -205,26 +224,7 @@ export function MemberPage() {
                 {blockers.map((reason) => <li key={reason}>{reason}</li>)}
               </ul>
               {reassign.length > 0 && (
-                <div className="mt-3 grid gap-2">
-                  <label className="grid gap-1 font-semibold">
-                    New user
-                    <input
-                      value={targetUser}
-                      placeholder="username"
-                      onChange={(event) => setTargetUser(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          askAssign();
-                        }
-                      }}
-                      className={inputClass}
-                    />
-                  </label>
-                  <button type="button" disabled={moving || !targetUser.trim()} onClick={askAssign} className={buttonClass}>
-                    {moving ? "Assigning…" : assignLabel(reassign)}
-                  </button>
-                </div>
+                <p className="mt-2">Select the items or groups below and assign them to another member first.</p>
               )}
             </div>
           )}
@@ -233,6 +233,11 @@ export function MemberPage() {
           </button>
         </form>
           <div className="mt-6 min-w-0">
+            <div className="mb-4">
+              <button type="button" disabled={moving || moveKinds.length === 0} onClick={askAssign} className={buttonClass}>
+                {moving ? "Assigning…" : assignLabel(moveKinds.length ? moveKinds : reassign)}
+              </button>
+            </div>
             <div className="flex gap-2" role="tablist" aria-label="Member content">
               {(["items", "groups"] as const).map((tab) => (
                 <button
@@ -264,16 +269,32 @@ export function MemberPage() {
                 </div>
                 {items.length === 0 && <p className="empty-state">This member has no items to reassign.</p>}
                 {items.length > 0 && <Paged items={items} resetKey={member.username}>
-                  {(rows) => (
+                  {(rows) => {
+                    const pageIds = rows.map((item) => item.id);
+                    const pageSelected = pageIds.length > 0 && pageIds.every((id) => selectedItems.includes(id));
+                    return (
                     <div className="mt-2 overflow-x-auto">
                       <Table className="w-full text-left text-sm">
                         <thead className="text-slate-500">
-                          <tr><th className="py-2">Title</th><th>Type</th><th>Folder</th><th>Created</th><th>Last modified</th><th>Sharing</th><th>Groups</th></tr>
+                          <tr>
+                            <th className="w-10 py-2">
+                              <input
+                                type="checkbox"
+                                aria-label="Select page"
+                                checked={pageSelected}
+                                onChange={() => setSelectedItems((current) => pageSelected ? current.filter((id) => !pageIds.includes(id)) : [...new Set([...current, ...pageIds])])}
+                              />
+                            </th>
+                            <th>Title</th><th>Type</th><th>Folder</th><th>Created</th><th>Last modified</th><th>Sharing</th><th>Groups</th>
+                          </tr>
                         </thead>
                         <tbody>
                           {rows.map((item) => (
                             <tr key={item.id} className="border-t border-slate-100">
-                              <td className="py-2 pr-3">{item.title}</td>
+                              <td className="py-2">
+                                <input type="checkbox" aria-label={item.title} checked={selectedItems.includes(item.id)} onChange={() => toggleId("items", item.id)} />
+                              </td>
+                              <td className="pr-3">{item.title}</td>
                               <td className="pr-3">{item.type || "—"}</td>
                               <td className="pr-3">{item.folder || "Root"}</td>
                               <td className="pr-3">{formatDate(item.created)}</td>
@@ -285,7 +306,8 @@ export function MemberPage() {
                         </tbody>
                       </Table>
                     </div>
-                  )}
+                    );
+                  }}
                 </Paged>}
               </div>
               <div id="member-groups-panel" role="tabpanel" aria-labelledby="member-groups-tab" tabIndex={0} hidden={contentTab !== "groups"} className="mt-4 min-w-0">
@@ -295,34 +317,55 @@ export function MemberPage() {
                 </div>
                 {groups.length === 0 && <p className="empty-state">This member has no groups to reassign.</p>}
                 {groups.length > 0 && <Paged items={groups} resetKey={member.username}>
-                  {(rows) => (
+                  {(rows) => {
+                    const pageIds = rows.map((group) => group.id);
+                    const pageSelected = pageIds.length > 0 && pageIds.every((id) => selectedGroups.includes(id));
+                    return (
                     <Table className="mt-2 w-full text-left text-sm">
-                      <thead className="text-slate-500"><tr><th className="py-2">Title</th></tr></thead>
+                      <thead className="text-slate-500">
+                        <tr>
+                          <th className="w-10 py-2">
+                            <input
+                              type="checkbox"
+                              aria-label="Select page"
+                              checked={pageSelected}
+                              onChange={() => setSelectedGroups((current) => pageSelected ? current.filter((id) => !pageIds.includes(id)) : [...new Set([...current, ...pageIds])])}
+                            />
+                          </th>
+                          <th>Title</th>
+                        </tr>
+                      </thead>
                       <tbody>
                         {rows.map((group) => (
                           <tr key={group.id} className="border-t border-slate-100">
-                            <td className="py-2">{group.title}</td>
+                            <td className="py-2">
+                              <input type="checkbox" aria-label={group.title} checked={selectedGroups.includes(group.id)} onChange={() => toggleId("groups", group.id)} />
+                            </td>
+                            <td>{group.title}</td>
                           </tr>
                         ))}
                       </tbody>
                     </Table>
-                  )}
+                    );
+                  }}
                 </Paged>}
               </div>
           </div>
       </section>
       {confirmAssign && (
-        <ConfirmDialog
-          title="Assign to a new user"
-          confirmLabel={assignLabel(reassign)}
+        <DestinationDialog
+          title="Assign to another user"
+          dummyUsername={dummyUsername}
           pending={moving}
-          onConfirm={() => void onAssign()}
+          confirmLabel={assignLabel(moveKinds)}
+          onConfirm={(target) => void onAssign(target)}
           onCancel={() => { if (!moving) setConfirmAssign(false); }}
-        >
-          <p>
-            Assign {assignSummary(reassign, itemCount, groupCount)} from <span className="font-mono">{member.username}</span> to <span className="font-mono">{targetUser.trim()}</span>?
-          </p>
-        </ConfirmDialog>
+          description={
+            <p>
+              Assign {assignSummary(moveKinds, selectedItems.length, selectedGroups.length)} from <span className="font-mono">{member.username}</span>. Choose the dummy user or another member.
+            </p>
+          }
+        />
       )}
     </>
   );
@@ -337,9 +380,10 @@ function assignSummary(kinds: ("items" | "groups")[], itemCount: number, groupCo
 }
 
 function assignLabel(kinds: ("items" | "groups")[]) {
-  if (kinds.includes("items") && kinds.includes("groups")) return "Assign items and groups";
-  if (kinds.includes("items")) return "Assign items";
-  return "Assign groups";
+  if (kinds.includes("items") && kinds.includes("groups")) return "Assign selected items and groups";
+  if (kinds.includes("items")) return "Assign selected items";
+  if (kinds.includes("groups")) return "Assign selected groups";
+  return "Assign selected";
 }
 
 function changeBlockers(input: {

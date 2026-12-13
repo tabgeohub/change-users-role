@@ -6,6 +6,7 @@ import os
 import re
 import time
 from collections.abc import Mapping
+from datetime import date
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_from_directory, session
@@ -384,6 +385,11 @@ def load_env_file():
 def connect(url, username, password):
     portal = (url or "").strip() or "https://www.arcgis.com"
     return GIS(portal, username.strip(), password)
+
+
+def dummy_username():
+    load_env_file()
+    return os.environ.get("ARCGIS_DUMMY_USERNAME", "dummy").strip()
 
 
 def background_credentials():
@@ -1294,12 +1300,12 @@ def _add_item(rows, seen, item, folder):
     )
 
 
-def _shared_group_titles(gis, item_id):
-    """Titles of every group this item is shared with."""
+def _item_groups(gis, item_id):
+    """Groups this item is shared with, as id/title pairs."""
     response = gis._con.post(f"content/items/{item_id}/groups", {"f": "json"})
     if not isinstance(response, dict) or response.get("error"):
         return []
-    titles = []
+    groups = []
     seen = set()
     for key in ("admin", "member", "other"):
         for group in response.get(key) or []:
@@ -1309,12 +1315,190 @@ def _shared_group_titles(gis, item_id):
             else:
                 group_id = str(group)
                 title = group_id
-            if not title or group_id in seen or title in seen:
+            if not group_id or group_id in seen:
                 continue
-            seen.add(group_id or title)
-            titles.append(title)
+            seen.add(group_id)
+            groups.append({"id": group_id, "title": title})
+    return groups
+
+
+def _shared_group_titles(gis, item_id):
+    """Titles of every group this item is shared with."""
+    titles = [group["title"] for group in _item_groups(gis, item_id) if group.get("title")]
     titles.sort(key=str.lower)
     return titles
+
+
+def _group_usernames(gis, group_id):
+    try:
+        group = gis.groups.get(group_id)
+        members = group.get_members() if group is not None else None
+    except Exception:
+        members = None
+    if not isinstance(members, dict):
+        return set()
+    names = set()
+    owner = members.get("owner")
+    if owner:
+        names.add(str(owner).lower())
+    for key in ("admins", "users"):
+        for value in members.get(key) or []:
+            if value:
+                names.add(str(value).lower())
+    return names
+
+
+def _group_roster(gis, group_id):
+    group = gis.groups.get(group_id)
+    if group is None:
+        return {"id": group_id, "title": group_id, "managers": [], "members": []}
+    try:
+        members = group.get_members() or {}
+    except Exception:
+        members = {}
+    owner = str(members.get("owner") or "") if isinstance(members, dict) else ""
+    admins = [str(value) for value in (members.get("admins") or []) if value] if isinstance(members, dict) else []
+    users = [str(value) for value in (members.get("users") or []) if value] if isinstance(members, dict) else []
+    managers = []
+    seen = set()
+    for name, kind in [(owner, "owner")] + [(name, "manager") for name in admins]:
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        managers.append({"username": name, "kind": kind})
+    member_rows = []
+    for name in users:
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        member_rows.append({"username": name, "kind": "member"})
+    return {
+        "id": group_id,
+        "title": getattr(group, "title", None) or group_id,
+        "managers": managers,
+        "members": member_rows,
+    }
+
+
+def _people_by_username(gis):
+    return {person["username"].lower(): person for person in org_people(gis)}
+
+
+def _enrich_group_people(gis, rows, known):
+    people = []
+    for row in rows:
+        username = row["username"]
+        person = known.get(username.lower())
+        if person is None:
+            person = find_member(gis, username)
+            if person:
+                known[username.lower()] = person
+        if person:
+            people.append({**person, "group_role": row.get("kind") or ""})
+        else:
+            people.append({
+                "username": username,
+                "full_name": username,
+                "user_type": "",
+                "role": "",
+                "group_role": row.get("kind") or "",
+            })
+    people.sort(key=lambda item: ((item.get("full_name") or item["username"]).lower(), item["username"].lower()))
+    return people
+
+
+def item_group_recipients(gis, owner, item_ids):
+    group_ids = None
+    group_titles = {}
+    for item_id in item_ids:
+        groups = _item_groups(gis, item_id)
+        ids = {group["id"] for group in groups if group.get("id")}
+        for group in groups:
+            group_titles[group["id"]] = group.get("title") or group["id"]
+        if group_ids is None:
+            group_ids = ids
+        else:
+            group_ids &= ids
+    if not group_ids:
+        return {"groups": [], "managers": [], "members": []}
+    rosters = [_group_roster(gis, group_id) for group_id in group_ids]
+    owner_key = str(owner).lower()
+    manager_sets = []
+    member_sets = []
+    names = {}
+    kinds = {}
+    for roster in rosters:
+        managers = set()
+        members = set()
+        for row in roster["managers"]:
+            key = row["username"].lower()
+            names[key] = row["username"]
+            kinds[key] = row["kind"]
+            if key != owner_key:
+                managers.add(key)
+        for row in roster["members"]:
+            key = row["username"].lower()
+            names[key] = row["username"]
+            kinds.setdefault(key, row["kind"])
+            if key != owner_key:
+                members.add(key)
+        manager_sets.append(managers)
+        member_sets.append(members)
+    manager_keys = set.intersection(*manager_sets) if manager_sets else set()
+    member_keys = (set.intersection(*member_sets) if member_sets else set()) - manager_keys
+    known = _people_by_username(gis)
+    return {
+        "groups": [{"id": group_id, "title": group_titles.get(group_id) or group_id} for group_id in sorted(group_ids, key=lambda value: (group_titles.get(value) or value).lower())],
+        "managers": _enrich_group_people(gis, [{"username": names[key], "kind": kinds.get(key, "manager")} for key in manager_keys], known),
+        "members": _enrich_group_people(gis, [{"username": names[key], "kind": kinds.get(key, "member")} for key in member_keys], known),
+    }
+
+
+def _ensure_group_member(gis, group_id, username):
+    if username.lower() in _group_usernames(gis, group_id):
+        return
+    response = gis._con.post(
+        f"community/groups/{group_id}/addUsers",
+        {"f": "json", "users": username},
+    )
+    if not isinstance(response, dict) or response.get("error"):
+        detail = response.get("error") if isinstance(response, dict) else response
+        message = detail.get("message") if isinstance(detail, dict) else detail
+        raise RuntimeError(message or f"Could not add {username} to the group.")
+    not_added = [str(value).lower() for value in (response.get("notAdded") or [])]
+    if username.lower() in not_added and username.lower() not in _group_usernames(gis, group_id):
+        raise RuntimeError(f"Could not add {username} to the group.")
+
+
+def _share_item_with_groups(gis, owner, item_id, group_ids, access):
+    access = (access or "private").lower()
+    payload = {
+        "f": "json",
+        "everyone": "true" if access == "public" else "false",
+        "org": "true" if access in {"org", "public"} else "false",
+        "groups": ",".join(group_ids),
+        "confirmItemControl": "true",
+    }
+    response = gis._con.post(f"content/users/{owner}/items/{item_id}/share", payload)
+    if not isinstance(response, dict) or response.get("error"):
+        detail = response.get("error") if isinstance(response, dict) else response
+        message = detail.get("message") if isinstance(detail, dict) else detail
+        raise RuntimeError(message or "Could not share the item with its groups.")
+
+
+def _keep_item_groups(gis, item_id, target, group_ids, access):
+    for group_id in group_ids:
+        try:
+            _ensure_group_member(gis, group_id, target)
+        except Exception:
+            app.logger.warning("Could not add %s to group %s for item %s", target, group_id, item_id, exc_info=True)
+    if group_ids or (access or "").lower() in {"org", "public", "shared"}:
+        try:
+            _share_item_with_groups(gis, target, item_id, group_ids, access)
+        except Exception:
+            app.logger.warning("Could not share item %s with groups after reassign to %s", item_id, target, exc_info=True)
 
 
 def _attach_shared_groups(gis, rows):
@@ -1429,9 +1613,105 @@ def _move_message(kind, moved, failed, target):
     return f"Select at least one {kind}.", "error"
 
 
+def _user_folders(gis, username):
+    try:
+        page = gis._portal._contents_page(username, None, 1, 1)
+    except Exception:
+        return []
+    if not isinstance(page, dict):
+        return []
+    folders = []
+    for folder in page.get("folders") or []:
+        if not isinstance(folder, dict):
+            continue
+        folder_id = folder.get("id")
+        title = folder.get("title") or folder.get("name") or ""
+        if folder_id and title:
+            folders.append({"id": folder_id, "title": title})
+    return folders
+
+
+_MIGRATION_FOLDER = re.compile(r"^(?P<rest>.+)_(?P<date>20\d{2}-\d{2}-\d{2})$")
+
+
+def _migration_folder_title(old_owner, old_folder):
+    owner = re.sub(r"[\\/]+", "-", str(old_owner or "owner")).strip() or "owner"
+    folder = re.sub(r"[\\/]+", "-", str(old_folder or "Folder")).strip() or "Folder"
+    return f"{owner}_{folder}_{date.today().isoformat()}"
+
+
+def parse_migration_folder(title, usernames):
+    title = (title or "").strip()
+    match = _MIGRATION_FOLDER.match(title)
+    if not match:
+        return None
+    rest = match.group("rest")
+    migrated = match.group("date")
+    rest_cf = rest.casefold()
+    old_owner = ""
+    old_folder = ""
+    for name in sorted((usernames or []), key=len, reverse=True):
+        if not name:
+            continue
+        prefix = name.casefold() + "_"
+        if rest_cf.startswith(prefix):
+            old_owner = name
+            old_folder = rest[len(name) + 1 :]
+            break
+        if rest_cf == name.casefold():
+            old_owner = name
+            old_folder = "Folder"
+            break
+    if not old_owner:
+        owner, sep, folder = rest.partition("_")
+        if not sep or not owner or not folder:
+            return None
+        old_owner, old_folder = owner, folder
+    if not old_folder:
+        return None
+    return {"old_owner": old_owner, "old_folder": old_folder, "date": migrated}
+
+
+def _attach_rollback(gis, records):
+    usernames = [person["username"] for person in org_people(gis)]
+    for row in records:
+        row["rollback"] = parse_migration_folder(row.get("folder"), usernames)
+
+
+def _ensure_user_folder(gis, username, title):
+    wanted = title.casefold()
+    for folder in _user_folders(gis, username):
+        if folder["title"].casefold() == wanted:
+            return folder
+    response = gis._con.post(
+        f"content/users/{username}/createFolder",
+        {"f": "json", "title": title},
+    )
+    if isinstance(response, dict) and response.get("success") is True:
+        created = response.get("folder") if isinstance(response.get("folder"), dict) else {}
+        folder_id = created.get("id")
+        folder_title = created.get("title") or title
+        if folder_id:
+            return {"id": folder_id, "title": folder_title}
+    for folder in _user_folders(gis, username):
+        if folder["title"].casefold() == wanted:
+            return folder
+    raise RuntimeError(f"Could not create folder {title} for {username}.")
+
+
+def _move_item_to_folder(gis, username, item_id, folder_id):
+    response = gis._con.post(
+        f"content/users/{username}/items/{item_id}/move",
+        {"f": "json", "folder": folder_id},
+    )
+    return isinstance(response, dict) and response.get("success") is True
+
+
 def reassign_items(gis, item_ids, target, owner):
     moved = []
     failed = []
+    owned = {row["id"]: row for row in list_owned_items(gis, owner)}
+    dest_folders = {}
     for item_id in item_ids:
         title = item_id
         try:
@@ -1441,19 +1721,86 @@ def reassign_items(gis, item_ids, target, owner):
                 continue
             title = getattr(item, "title", None) or item_id
             item_owner = getattr(item, "owner", None) or owner
+            group_ids = [group["id"] for group in _item_groups(gis, item_id)]
+            access = getattr(item, "access", None) or "private"
+            source_folder = (owned.get(item_id) or {}).get("folder") or "Root"
+            dest_folder = None
+            if source_folder and source_folder != "Root":
+                dest_title = dest_folders.get(source_folder)
+                if dest_title is None:
+                    dest_title = _ensure_user_folder(gis, target, _migration_folder_title(item_owner, source_folder))
+                    dest_folders[source_folder] = dest_title
+                dest_folder = dest_title
             # Reassign from the owner's root content path. Including the folder id
             # in that path makes ArcGIS reject the move with a 403.
+            payload = {"f": "json", "targetUsername": target, "targetFolderName": dest_folder["title"] if dest_folder else "/"}
             response = gis._con.post(
                 f"content/users/{item_owner}/items/{item_id}/reassign",
-                {"f": "json", "targetUsername": target, "targetFolderName": "/"},
+                payload,
             )
             if isinstance(response, dict) and response.get("success") is True:
+                if dest_folder:
+                    _move_item_to_folder(gis, target, item_id, dest_folder["id"])
+                _keep_item_groups(gis, item_id, target, group_ids, access)
                 moved.append(title)
             else:
                 failed.append(title)
         except Exception as exc:
             failed.append(f"{title}: {exc}")
     return moved, failed
+
+
+def rollback_items(gis, item_ids, owner):
+    moved = []
+    failed = []
+    owned = {row["id"]: row for row in list_owned_items(gis, owner)}
+    usernames = [person["username"] for person in org_people(gis)]
+    dest_folders = {}
+    returned_to = set()
+    for item_id in item_ids:
+        row = owned.get(item_id) or {}
+        title = row.get("title") or item_id
+        try:
+            parsed = parse_migration_folder(row.get("folder"), usernames)
+            if parsed is None:
+                failed.append(f"{title}: folder name does not include the original owner")
+                continue
+            target = parsed["old_owner"]
+            if target.lower() == str(owner).lower():
+                failed.append(f"{title}: already owned by {target}")
+                continue
+            member = find_member(gis, target)
+            if member is None:
+                failed.append(f"{title}: no member named {target}")
+                continue
+            target_name = member["username"]
+            key = (target_name.lower(), parsed["old_folder"].casefold())
+            dest_folder = dest_folders.get(key)
+            if dest_folder is None:
+                dest_folder = _ensure_user_folder(gis, target_name, parsed["old_folder"])
+                dest_folders[key] = dest_folder
+            item = gis.content.get(item_id)
+            if item is None:
+                failed.append(f"{item_id}: item was not found")
+                continue
+            title = getattr(item, "title", None) or title
+            item_owner = getattr(item, "owner", None) or owner
+            group_ids = [group["id"] for group in _item_groups(gis, item_id)]
+            access = getattr(item, "access", None) or "private"
+            response = gis._con.post(
+                f"content/users/{item_owner}/items/{item_id}/reassign",
+                {"f": "json", "targetUsername": target_name, "targetFolderName": dest_folder["title"]},
+            )
+            if isinstance(response, dict) and response.get("success") is True:
+                _move_item_to_folder(gis, target_name, item_id, dest_folder["id"])
+                _keep_item_groups(gis, item_id, target_name, group_ids, access)
+                moved.append(title)
+                returned_to.add(target_name)
+            else:
+                failed.append(title)
+        except Exception as exc:
+            failed.append(f"{title}: {exc}")
+    return moved, failed, sorted(returned_to)
 
 
 def reassign_groups(gis, group_ids, target):
@@ -1536,6 +1883,7 @@ def _empty_session():
         "role": "",
         "people_ready": False,
         "people_count": 0,
+        "dummy_username": dummy_username(),
     }
 
 
@@ -1555,6 +1903,7 @@ def public_session():
         "role": summary.get("role") or "",
         "people_ready": people is not None,
         "people_count": len(people or []),
+        "dummy_username": dummy_username(),
     }
 
 
@@ -1812,9 +2161,18 @@ def api_member(username):
     })
 
 
+def _selected_owned_ids(owned, requested_ids):
+    owned_ids = [row["id"] for row in owned]
+    wanted = [str(value) for value in (requested_ids or []) if value]
+    if wanted:
+        allowed = set(owned_ids)
+        return [item_id for item_id in wanted if item_id in allowed]
+    return owned_ids
+
+
 @app.route("/api/members/<username>/reassign", methods=["POST"])
 def api_member_reassign(username):
-    """Move every item and group this member owns to another member."""
+    """Move selected items and groups this member owns to another member."""
     gis, error = require_manager()
     if error is not None:
         return error
@@ -1830,25 +2188,28 @@ def api_member_reassign(username):
         return jsonify({"error": f"No member named {target_query}."}), 404
     if target["username"].lower() == str(user.username).lower():
         return jsonify({"error": "The new user must be different from this member."}), 400
-    requested = body.get("kinds") or ["items", "groups"]
+    requested = body.get("kinds") or []
     if isinstance(requested, str):
         requested = [requested]
+    item_ids = body.get("item_ids") or []
+    group_ids = body.get("group_ids") or []
+    if not requested:
+        if item_ids:
+            requested.append("items")
+        if group_ids:
+            requested.append("groups")
     kinds = [kind for kind in requested if kind in ("items", "groups")]
     if not kinds:
-        return jsonify({"error": "Nothing to assign."}), 400
+        return jsonify({"error": "Select at least one item or group."}), 400
 
     lines = []
     failed = []
     moved_any = False
     if "items" in kinds:
         owned = list_owned_items(gis, user.username)
-        if owned:
-            moved, item_failed = reassign_items(
-                gis,
-                [row["id"] for row in owned],
-                target["username"],
-                user.username,
-            )
+        selected = _selected_owned_ids(owned, item_ids)
+        if selected:
+            moved, item_failed = reassign_items(gis, selected, target["username"], user.username)
             if moved:
                 moved_any = True
                 noun = "item" if len(moved) == 1 else "items"
@@ -1856,8 +2217,9 @@ def api_member_reassign(username):
             failed.extend(item_failed)
     if "groups" in kinds:
         owned = list_owned_groups(gis, user.username)
-        if owned:
-            moved, group_failed = reassign_groups(gis, [row["id"] for row in owned], target["username"])
+        selected = _selected_owned_ids(owned, group_ids)
+        if selected:
+            moved, group_failed = reassign_groups(gis, selected, target["username"])
             if moved:
                 moved_any = True
                 noun = "group" if len(moved) == 1 else "groups"
@@ -2724,9 +3086,10 @@ def api_catalog():
 def _ownership_response(gis, kind):
     context = _ownership_lookup(gis)
     owner = context["owner"]
-    target = context["target"]
-    if owner and target:
+    if owner:
         records = list_owned_items(gis, owner["username"]) if kind == "items" else list_owned_groups(gis, owner["username"])
+        if kind == "items":
+            _attach_rollback(gis, records)
     else:
         records = []
     return {**context, "records": records}
@@ -2759,6 +3122,66 @@ def api_items():
         payload["ok"] = category == "success"
         return jsonify(payload)
     return jsonify(_ownership_response(gis, "items"))
+
+
+@app.route("/api/items/rollback", methods=["POST"])
+def api_items_rollback():
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    body = _body()
+    owner_query = (body.get("owner") or "").strip()
+    selected = _ids()
+    if not owner_query:
+        return jsonify({"error": "Choose the member who currently owns the items."}), 400
+    owner = find_member(gis, owner_query)
+    if owner is None:
+        return jsonify({"error": f"No member named {owner_query}."}), 404
+    if not selected:
+        return jsonify({"error": "Select at least one item."}), 400
+    moved, failed, returned_to = rollback_items(gis, selected, owner["username"])
+    _forget_owned(owner["username"])
+    for username in returned_to:
+        _forget_owned(username)
+    if moved and not failed:
+        targets = ", ".join(returned_to)
+        noun = "item" if len(moved) == 1 else "items"
+        message = f"Rolled back {len(moved)} {noun} to {targets}."
+        category = "success"
+    elif moved and failed:
+        message = f"Rolled back {len(moved)}. Could not roll back {len(failed)}: {'; '.join(failed)}"
+        category = "error"
+    elif failed:
+        message = f"Could not roll back items. {'; '.join(failed)}"
+        category = "error"
+    else:
+        message = "Select at least one item."
+        category = "error"
+    payload = _ownership_response(gis, "items")
+    payload["message"] = message
+    payload["ok"] = category == "success"
+    return jsonify(payload)
+
+
+@app.route("/api/items/recipients")
+def api_item_recipients():
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    owner_query = (request.args.get("owner") or "").strip()
+    selected = [value for value in (request.args.get("ids") or "").split(",") if value.strip()]
+    if not owner_query:
+        return jsonify({"error": "Choose the member who currently owns the items."}), 400
+    owner = find_member(gis, owner_query)
+    if owner is None:
+        return jsonify({"error": f"No member named {owner_query}."}), 404
+    if not selected:
+        return jsonify({"groups": [], "managers": [], "members": []})
+    try:
+        payload = item_group_recipients(gis, owner["username"], selected)
+    except Exception as exc:
+        return jsonify({"error": f"Could not load group membership. {exc}"}), 502
+    return jsonify(payload)
 
 
 @app.route("/api/groups", methods=["GET", "POST"])
