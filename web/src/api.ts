@@ -58,6 +58,7 @@ export const emptySession: Session = {
   people_ready: false,
   people_count: 0,
   dummy_username: "dummy",
+  keycloak_enabled: false,
 };
 
 export function getSession(signal?: AbortSignal) {

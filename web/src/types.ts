@@ -9,6 +9,7 @@ export type Session = {
   people_ready?: boolean;
   people_count?: number;
   dummy_username?: string;
+  keycloak_enabled?: boolean;
 };
 
 export type Person = {

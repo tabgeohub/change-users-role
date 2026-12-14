@@ -1,15 +1,20 @@
 """ArcGIS organization dashboard: members, licenses, and ownership."""
 
+import base64
 import concurrent.futures
 import json
 import os
 import re
+import secrets
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, request, send_from_directory, session
+from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
 from arcgis.gis import GIS
 
 app = Flask(__name__)
@@ -390,6 +395,132 @@ def connect(url, username, password):
 def dummy_username():
     load_env_file()
     return os.environ.get("ARCGIS_DUMMY_USERNAME", "dummy").strip()
+
+
+def keycloak_settings():
+    load_env_file()
+    base = (os.environ.get("KEYCLOAK_URL") or "").rstrip("/")
+    realm = (os.environ.get("KEYCLOAK_REALM") or "").strip()
+    client_id = (os.environ.get("KEYCLOAK_CLIENT_ID") or "").strip()
+    client_secret = os.environ.get("KEYCLOAK_CLIENT_SECRET") or ""
+    required_role = (os.environ.get("KEYCLOAK_REQUIRED_ROLE") or "").strip()
+    redirect_uri = (os.environ.get("KEYCLOAK_REDIRECT_URI") or "").strip()
+    if not redirect_uri:
+        redirect_uri = request.url_root.rstrip("/") + "/api/auth/keycloak/callback"
+    enabled = bool(base and realm and client_id and client_secret)
+    realm_root = f"{base}/realms/{urllib.parse.quote(realm)}" if base and realm else ""
+    return {
+        "enabled": enabled,
+        "base": base,
+        "realm": realm,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "required_role": required_role,
+        "redirect_uri": redirect_uri,
+        "authorize_url": f"{realm_root}/protocol/openid-connect/auth" if realm_root else "",
+        "token_url": f"{realm_root}/protocol/openid-connect/token" if realm_root else "",
+        "userinfo_url": f"{realm_root}/protocol/openid-connect/userinfo" if realm_root else "",
+        "logout_url": f"{realm_root}/protocol/openid-connect/logout" if realm_root else "",
+    }
+
+
+def _http_json(method, url, data=None, headers=None):
+    body = None
+    req_headers = {"Accept": "application/json", **(headers or {})}
+    if data is not None:
+        if isinstance(data, dict):
+            body = urllib.parse.urlencode(data).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        else:
+            body = data
+    request_obj = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(request_obj, timeout=30) as response:
+            raw = response.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(detail or str(exc)) from exc
+
+
+def _token_roles(payload):
+    roles = set()
+    realm = payload.get("realm_access") if isinstance(payload, dict) else None
+    if isinstance(realm, dict):
+        for role in realm.get("roles") or []:
+            if role:
+                roles.add(str(role))
+    resource = payload.get("resource_access") if isinstance(payload, dict) else None
+    if isinstance(resource, dict):
+        for entry in resource.values():
+            if not isinstance(entry, dict):
+                continue
+            for role in entry.get("roles") or []:
+                if role:
+                    roles.add(str(role))
+    return roles
+
+
+def _decode_jwt_claims(token):
+    if not token or token.count(".") < 2:
+        return {}
+    try:
+        payload = token.split(".")[1]
+        padding = "=" * (-len(payload) % 4)
+        raw = base64.urlsafe_b64decode(payload + padding)
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def keycloak_usernames(claims, userinfo=None):
+    info = userinfo if isinstance(userinfo, dict) else {}
+    values = []
+    for source in (claims, info):
+        for key in ("preferred_username", "username", "upn", "email"):
+            value = source.get(key)
+            if value:
+                values.append(str(value).strip())
+    usernames = []
+    seen = set()
+    for value in values:
+        if not value:
+            continue
+        candidates = [value]
+        if "@" in value:
+            candidates.append(value.split("@", 1)[0])
+        for item in candidates:
+            key = item.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            usernames.append(item)
+    return usernames
+
+
+def person_is_viewer(person):
+    type_id = str((person or {}).get("user_type_id") or "").strip().lower()
+    if type_id in VIEWER_TYPE_IDS:
+        return True
+    return str((person or {}).get("user_type") or "").strip().lower() == "viewer"
+
+
+def remember_org_member(portal_url, person):
+    """Record a Keycloak-authenticated org member. Portal actions still use the background account."""
+    username = person["username"]
+    session["signed_in"] = True
+    session["portal_url"] = (portal_url or "").strip() or "https://www.arcgis.com"
+    session["username"] = username
+    session["is_viewer"] = person_is_viewer(person)
+    session["auth_method"] = "keycloak"
+    session["organization"] = org_title(background_gis(portal_url))
+    session["summary"] = {
+        "username": username,
+        "full_name": person.get("full_name") or "",
+        "user_type": person.get("user_type") or "",
+        "role": person.get("role") or "",
+    }
 
 
 def background_credentials():
@@ -1863,6 +1994,7 @@ def remember_person(user_gis, portal_url, username):
     session["portal_url"] = (portal_url or "").strip() or "https://www.arcgis.com"
     session["username"] = username.strip()
     session["is_viewer"] = signed_in_is_viewer(user_gis)
+    session["auth_method"] = "password"
     session["organization"] = summary.get("organization") or org_title(user_gis)
     session["summary"] = {
         "username": summary.get("username") or username.strip(),
@@ -1884,6 +2016,7 @@ def _empty_session():
         "people_ready": False,
         "people_count": 0,
         "dummy_username": dummy_username(),
+        "keycloak_enabled": keycloak_settings()["enabled"],
     }
 
 
@@ -1904,6 +2037,7 @@ def public_session():
         "people_ready": people is not None,
         "people_count": len(people or []),
         "dummy_username": dummy_username(),
+        "keycloak_enabled": keycloak_settings()["enabled"],
     }
 
 
@@ -1954,6 +2088,99 @@ def _ownership_lookup(gis):
         "target": target,
         "same_user": same_user,
     }
+
+@app.route("/api/auth/keycloak/login")
+def api_keycloak_login():
+    settings = keycloak_settings()
+    if not settings["enabled"]:
+        return jsonify({"error": "Keycloak sign-in is not configured."}), 503
+    if background_credentials() is None:
+        return jsonify({"error": "The background account is not configured."}), 503
+    portal_url = (request.args.get("portal_url") or "").strip()
+    if not portal_url:
+        return jsonify({"error": "Choose a portal before signing in."}), 400
+    if not settings["required_role"]:
+        return jsonify({"error": "KEYCLOAK_REQUIRED_ROLE is not set."}), 503
+    state = secrets.token_urlsafe(24)
+    session["keycloak_state"] = state
+    session["keycloak_portal_url"] = portal_url
+    query = urllib.parse.urlencode({
+        "client_id": settings["client_id"],
+        "redirect_uri": settings["redirect_uri"],
+        "response_type": "code",
+        "scope": "openid profile email",
+        "state": state,
+    })
+    return redirect(f"{settings['authorize_url']}?{query}")
+
+
+@app.route("/api/auth/keycloak/callback")
+def api_keycloak_callback():
+    settings = keycloak_settings()
+    if not settings["enabled"]:
+        return redirect("/?auth_error=" + urllib.parse.quote("Keycloak sign-in is not configured."))
+    error = request.args.get("error")
+    if error:
+        detail = request.args.get("error_description") or error
+        return redirect("/?auth_error=" + urllib.parse.quote(detail))
+    state = request.args.get("state") or ""
+    code = request.args.get("code") or ""
+    if not code or not state or state != session.get("keycloak_state"):
+        return redirect("/?auth_error=" + urllib.parse.quote("Keycloak sign-in failed. Try again."))
+    portal_url = session.pop("keycloak_portal_url", None) or ""
+    session.pop("keycloak_state", None)
+    if not portal_url:
+        return redirect("/?auth_error=" + urllib.parse.quote("Choose a portal before signing in."))
+    try:
+        token = _http_json(
+            "POST",
+            settings["token_url"],
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": settings["redirect_uri"],
+                "client_id": settings["client_id"],
+                "client_secret": settings["client_secret"],
+            },
+        )
+    except Exception as exc:
+        return redirect("/?auth_error=" + urllib.parse.quote(f"Could not complete Keycloak sign-in. {exc}"))
+    access_token = token.get("access_token") or ""
+    claims = _decode_jwt_claims(access_token)
+    roles = _token_roles(claims)
+    required = settings["required_role"]
+    if required and required not in roles:
+        return redirect("/?auth_error=" + urllib.parse.quote(f"Access denied. Keycloak role {required} is required."))
+    userinfo = {}
+    try:
+        userinfo = _http_json(
+            "GET",
+            settings["userinfo_url"],
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+    except Exception:
+        userinfo = {}
+    try:
+        actor = background_gis(portal_url)
+    except Exception as exc:
+        return redirect("/?auth_error=" + urllib.parse.quote(f"Could not use the background account. {exc}"))
+    person = None
+    for username in keycloak_usernames(claims, userinfo):
+        person = find_member(actor, username)
+        if person is not None:
+            break
+    if person is None:
+        return redirect("/?auth_error=" + urllib.parse.quote("This Keycloak account is not a member of the selected portal."))
+    remember_org_member(portal_url, person)
+    try:
+        people = _load_org_people(actor)
+    except Exception as exc:
+        app.logger.warning("Could not preload organization members after Keycloak sign-in", exc_info=True)
+        _forget_people()
+        session.clear()
+        return redirect("/?auth_error=" + urllib.parse.quote(f"Could not load organization members. {exc}"))
+    return redirect("/users/many")
+
 
 @app.route("/api/session", methods=["GET", "POST", "DELETE"])
 def api_session():
