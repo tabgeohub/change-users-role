@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, NavLink, Outlet, Route, Routes, useNavigate, useLocation } from "react-router-dom";
-import { ApiError, emptySession, getPeople, getSession, signIn, signOut } from "./api";
+import { ApiError, emptySession, getPeople, getSession, signOut } from "./api";
 import type { Person, Session } from "./types";
 import { CatalogPage } from "./pages/Catalog";
 import { ExtensionsPage } from "./pages/Extensions";
@@ -174,7 +174,7 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route element={<Shell />}>
-            <Route path="/" element={value.session.signed_in ? <Navigate to="/users/many" replace /> : <ConnectionPage signIn={signIn} />} />
+            <Route path="/" element={value.session.signed_in ? <Navigate to="/users/many" replace /> : <ConnectionPage />} />
             <Route path="/users" element={<Navigate to="/users/many" replace />} />
             <Route path="/users/many" element={<RequireAuth><ManyUsersPage /></RequireAuth>} />
             <Route path="/search" element={<Navigate to="/search/items" replace />} />
