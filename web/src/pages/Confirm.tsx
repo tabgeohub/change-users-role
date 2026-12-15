@@ -72,6 +72,14 @@ export function ConfirmDialog({
   );
 }
 
+type DestinationPerson = {
+  username: string;
+  full_name: string;
+  user_type?: string;
+  role?: string;
+  group_role?: string;
+};
+
 export function DestinationDialog({
   title,
   description,
@@ -80,6 +88,10 @@ export function DestinationDialog({
   confirmLabel,
   onConfirm,
   onCancel,
+  managers,
+  members,
+  groupNames,
+  excludeUsername,
 }: {
   title: string;
   description: ReactNode;
@@ -88,11 +100,37 @@ export function DestinationDialog({
   confirmLabel: string;
   onConfirm: (username: string) => void;
   onCancel: () => void;
+  managers?: DestinationPerson[];
+  members?: DestinationPerson[];
+  groupNames?: string;
+  excludeUsername?: string;
 }) {
   const dummy = dummyUsername.trim();
+  const excluded = new Set(
+    [excludeUsername, dummy]
+      .filter(Boolean)
+      .map((value) => String(value).toLowerCase()),
+  );
+  const managerPeople = (managers || []).filter((person) => !excluded.has(person.username.toLowerCase()));
+  const memberPeople = (members || []).filter((person) => !excluded.has(person.username.toLowerCase()));
+  const hasGroupPeople = managerPeople.length > 0 || memberPeople.length > 0;
   const [kind, setKind] = useState<"dummy" | "new">(dummy ? "dummy" : "new");
-  const [newUser, setNewUser] = useState("");
-  const target = kind === "dummy" ? dummy : newUser.trim();
+  const [newMode, setNewMode] = useState<"pick" | "other">(hasGroupPeople ? "pick" : "other");
+  const [picked, setPicked] = useState("");
+  const [otherUser, setOtherUser] = useState("");
+  const [search, setSearch] = useState("");
+  const target = kind === "dummy" ? dummy : newMode === "other" ? otherUser.trim() : picked;
+  const needle = search.trim().toLowerCase();
+
+  function matches(person: DestinationPerson) {
+    if (!needle) return true;
+    return [person.full_name, person.username, person.user_type, person.role, person.group_role]
+      .some((value) => String(value || "").toLowerCase().includes(needle));
+  }
+
+  const filteredManagers = managerPeople.filter(matches);
+  const filteredMembers = memberPeople.filter(matches);
+  const totalGroupPeople = managerPeople.length + memberPeople.length;
 
   return (
     <ConfirmDialog
@@ -100,6 +138,7 @@ export function DestinationDialog({
       confirmLabel={confirmLabel}
       pending={pending}
       disabled={!target}
+      wide={kind === "new" && hasGroupPeople}
       onConfirm={() => { if (target) onConfirm(target); }}
       onCancel={onCancel}
     >
@@ -113,21 +152,132 @@ export function DestinationDialog({
             <span className="block text-sm text-slate-500">{dummy ? dummy : "Set ARCGIS_DUMMY_USERNAME to enable this option."}</span>
           </span>
         </label>
-        <label className={`grid cursor-pointer gap-2 rounded-lg border p-3 ${kind === "new" ? "border-accent bg-sky-50" : "border-slate-200"}`}>
-          <span className="flex items-start gap-2">
+        <div className={`grid gap-2 rounded-lg border p-3 ${kind === "new" ? "border-accent bg-sky-50" : "border-slate-200"}`}>
+          <label className="flex cursor-pointer items-start gap-2">
             <input type="radio" name="item-destination" checked={kind === "new"} onChange={() => setKind("new")} className="mt-1" />
-            <span className="font-semibold text-slate-800">New user</span>
-          </span>
-          <input
-            value={newUser}
-            placeholder="username"
-            disabled={kind !== "new" || pending}
-            onChange={(event) => setNewUser(event.target.value)}
-            className={inputClass}
-          />
-        </label>
+            <span>
+              <span className="block font-semibold text-slate-800">New user</span>
+              <span className="block text-sm text-slate-500">
+                {hasGroupPeople
+                  ? `Choose a co-manager or member${groupNames ? ` of ${groupNames}` : ""}, or enter another user.`
+                  : "Enter the username that should receive ownership."}
+              </span>
+            </span>
+          </label>
+          {kind === "new" && (
+            <div className="grid gap-3 pl-6">
+              {hasGroupPeople && (
+                <>
+                  {totalGroupPeople > 5 && (
+                    <input
+                      value={search}
+                      placeholder="Search co-managers and members"
+                      disabled={pending}
+                      onChange={(event) => setSearch(event.target.value)}
+                      className={inputClass}
+                    />
+                  )}
+                  {managerPeople.length > 0 && (
+                    <PersonPickList
+                      legend="Co-managers"
+                      name="new-user-pick"
+                      people={filteredManagers}
+                      chosen={newMode === "pick" ? picked : ""}
+                      empty="No co-managers match this search."
+                      onChoose={(username) => { setNewMode("pick"); setPicked(username); }}
+                    />
+                  )}
+                  {memberPeople.length > 0 && (
+                    <PersonPickList
+                      legend="Members"
+                      name="new-user-pick"
+                      people={filteredMembers}
+                      chosen={newMode === "pick" ? picked : ""}
+                      empty="No members match this search."
+                      onChoose={(username) => { setNewMode("pick"); setPicked(username); }}
+                    />
+                  )}
+                  <label className={`grid cursor-pointer gap-2 rounded-lg border bg-white p-3 ${newMode === "other" ? "border-accent" : "border-slate-200"}`}>
+                    <span className="flex items-start gap-2">
+                      <input
+                        type="radio"
+                        name="new-user-pick"
+                        checked={newMode === "other"}
+                        disabled={pending}
+                        onChange={() => setNewMode("other")}
+                        className="mt-1"
+                      />
+                      <span className="font-semibold text-slate-800">Another user</span>
+                    </span>
+                    <input
+                      value={otherUser}
+                      placeholder="username"
+                      disabled={pending || newMode !== "other"}
+                      onFocus={() => setNewMode("other")}
+                      onChange={(event) => { setNewMode("other"); setOtherUser(event.target.value); }}
+                      className={inputClass}
+                    />
+                  </label>
+                </>
+              )}
+              {!hasGroupPeople && (
+                <input
+                  value={otherUser}
+                  placeholder="username"
+                  disabled={pending}
+                  onChange={(event) => { setNewMode("other"); setOtherUser(event.target.value); }}
+                  className={inputClass}
+                />
+              )}
+            </div>
+          )}
+        </div>
       </fieldset>
     </ConfirmDialog>
+  );
+}
+
+function PersonPickList({
+  legend,
+  name,
+  people,
+  chosen,
+  empty,
+  onChoose,
+}: {
+  legend: string;
+  name: string;
+  people: DestinationPerson[];
+  chosen: string;
+  empty: string;
+  onChoose: (username: string) => void;
+}) {
+  return (
+    <div className="grid gap-1">
+      <p className="text-sm font-semibold text-slate-800">{legend}</p>
+      <div className="max-h-44 overflow-auto rounded-lg border border-slate-200 bg-white">
+        {people.length === 0 ? (
+          <p className="px-3 py-2 text-sm text-slate-500">{empty}</p>
+        ) : (
+          <ul>
+            {people.map((person) => (
+              <li key={person.username} className={`border-t border-slate-100 first:border-t-0 ${chosen === person.username ? "bg-sky-50" : ""}`}>
+                <label className="flex cursor-pointer items-start gap-2 px-3 py-2">
+                  <input type="radio" name={name} checked={chosen === person.username} onChange={() => onChoose(person.username)} className="mt-1" />
+                  <span>
+                    <span className="block font-semibold text-slate-800">{person.full_name || person.username}</span>
+                    <span className="block font-mono text-sm text-slate-500">{person.username}</span>
+                    {(person.group_role || person.role) && (
+                      <span className="block text-sm text-slate-500">{person.group_role === "owner" ? "Group owner" : person.group_role === "manager" ? "Group manager" : person.group_role === "member" ? "Group member" : person.role}</span>
+                    )}
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
   );
 }
 

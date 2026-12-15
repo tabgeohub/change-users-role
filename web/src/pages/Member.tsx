@@ -1,16 +1,16 @@
 import { Table } from "../Table";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ApiError, getMember, reassignMemberContent, updateMember } from "../api";
+import { ApiError, getItemRecipients, getMember, reassignMemberContent, updateMember } from "../api";
 import { useSession } from "../App";
 import { ExportButtons } from "../ExportButtons";
 import { groupColumns, itemColumns } from "../exportColumns";
-import { DestinationDialog } from "./Confirm";
+import { DestinationDialog, RecipientPickerDialog } from "./Confirm";
 import { buttonClass, inputClass } from "./Connection";
 import { formatDate } from "../dates";
 import { GroupTitles, sharingLabel } from "../GroupTitles";
 import { Paged } from "./paging";
-import type { ContentGroup, ContentItem, LicenseOption, MemberRecord } from "../types";
+import type { ContentGroup, ContentItem, ItemRecipients, LicenseOption, MemberRecord } from "../types";
 
 export function MemberPage() {
   const { session } = useSession();
@@ -34,7 +34,10 @@ export function MemberPage() {
   const [selectedItems, setSelectedItems] = useState<string[]>([]);
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [moving, setMoving] = useState(false);
-  const [confirmAssign, setConfirmAssign] = useState(false);
+  const [confirmReassign, setConfirmReassign] = useState(false);
+  const [pickKind, setPickKind] = useState<"manager" | "member" | null>(null);
+  const [recipients, setRecipients] = useState<ItemRecipients | null>(null);
+  const [recipientsLoading, setRecipientsLoading] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -54,6 +57,8 @@ export function MemberPage() {
         setGroups(result.groups || []);
         setSelectedItems([]);
         setSelectedGroups([]);
+        setRecipients(null);
+        setPickKind(null);
         setAdminCount(result.admin_count || 0);
       })
       .catch((exc) => {
@@ -64,6 +69,26 @@ export function MemberPage() {
       });
     return () => controller.abort();
   }, [username]);
+
+  useEffect(() => {
+    setPickKind(null);
+    if (!username || selectedItems.length === 0 || selectedGroups.length > 0) {
+      setRecipients(null);
+      setRecipientsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setRecipientsLoading(true);
+    getItemRecipients(username, selectedItems, controller.signal)
+      .then(setRecipients)
+      .catch(() => {
+        if (!controller.signal.aborted) setRecipients(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRecipientsLoading(false);
+      });
+    return () => controller.abort();
+  }, [username, selectedItems, selectedGroups]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -115,22 +140,26 @@ export function MemberPage() {
     ...(selectedItems.length ? ["items"] as const : []),
     ...(selectedGroups.length ? ["groups"] as const : []),
   ];
+  const itemsOnly = selectedItems.length > 0 && selectedGroups.length === 0;
+  const groupNames = (recipients?.groups || []).map((group) => group.title).join(", ");
+  const canUseCoManager = itemsOnly && (recipients?.managers.length || 0) > 0;
+  const canUseCoMember = itemsOnly && !canUseCoManager && (recipients?.members.length || 0) > 0;
 
   function toggleId(kind: "items" | "groups", id: string) {
     const setSelected = kind === "items" ? setSelectedItems : setSelectedGroups;
     setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
   }
 
-  function askAssign() {
+  function askReassign() {
     if (moveKinds.length === 0) {
       setError("Select at least one item or group.");
       return;
     }
     setError("");
-    setConfirmAssign(true);
+    setConfirmReassign(true);
   }
 
-  async function onAssign(target: string) {
+  async function onReassign(target: string) {
     const nextOwner = target.trim();
     if (!nextOwner || moveKinds.length === 0) return;
     setMoving(true);
@@ -148,12 +177,13 @@ export function MemberPage() {
       setSelectedItems([]);
       setSelectedGroups([]);
       if (result.ok) setNotice(result.message);
-      else setError(result.message || "Could not assign them.");
+      else setError(result.message || "Could not reassign them.");
     } catch (exc) {
-      setError(exc instanceof ApiError ? exc.message : "Could not assign them.");
+      setError(exc instanceof ApiError ? exc.message : "Could not reassign them.");
     } finally {
       setMoving(false);
-      setConfirmAssign(false);
+      setConfirmReassign(false);
+      setPickKind(null);
     }
   }
 
@@ -224,7 +254,7 @@ export function MemberPage() {
                 {blockers.map((reason) => <li key={reason}>{reason}</li>)}
               </ul>
               {reassign.length > 0 && (
-                <p className="mt-2">Select the items or groups below and assign them to another member first.</p>
+                <p className="mt-2">Select the items or groups below and reassign them to another member first.</p>
               )}
             </div>
           )}
@@ -233,10 +263,21 @@ export function MemberPage() {
           </button>
         </form>
           <div className="mt-6 min-w-0">
-            <div className="mb-4">
-              <button type="button" disabled={moving || moveKinds.length === 0} onClick={askAssign} className={buttonClass}>
-                {moving ? "Assigning…" : assignLabel(moveKinds.length ? moveKinds : reassign)}
+            <div className="mb-4 flex flex-wrap gap-2">
+              <button type="button" disabled={moving || moveKinds.length === 0} onClick={askReassign} className={buttonClass}>
+                {moving ? "Reassigning…" : reassignLabel(moveKinds.length ? moveKinds : reassign)}
               </button>
+              {itemsOnly && recipientsLoading && <p className="self-center text-sm text-slate-500">Checking group membership…</p>}
+              {canUseCoManager && (
+                <button type="button" disabled={moving} onClick={() => setPickKind("manager")} className={buttonClass}>
+                  Reassign selected items to co-manager
+                </button>
+              )}
+              {canUseCoMember && (
+                <button type="button" disabled={moving} onClick={() => setPickKind("member")} className={buttonClass}>
+                  Reassign selected items to co-member
+                </button>
+              )}
             </div>
             <div className="flex gap-2" role="tablist" aria-label="Member content">
               {(["items", "groups"] as const).map((tab) => (
@@ -352,17 +393,38 @@ export function MemberPage() {
               </div>
           </div>
       </section>
-      {confirmAssign && (
+      {confirmReassign && (
         <DestinationDialog
-          title="Assign to another user"
+          title="Reassign to another user"
           dummyUsername={dummyUsername}
           pending={moving}
-          confirmLabel={assignLabel(moveKinds)}
-          onConfirm={(target) => void onAssign(target)}
-          onCancel={() => { if (!moving) setConfirmAssign(false); }}
+          confirmLabel={reassignLabel(moveKinds)}
+          managers={itemsOnly ? recipients?.managers : undefined}
+          members={itemsOnly ? recipients?.members : undefined}
+          groupNames={groupNames || undefined}
+          excludeUsername={member.username}
+          onConfirm={(target) => void onReassign(target)}
+          onCancel={() => { if (!moving) setConfirmReassign(false); }}
           description={
             <p>
-              Assign {assignSummary(moveKinds, selectedItems.length, selectedGroups.length)} from <span className="font-mono">{member.username}</span>. Choose the dummy user or another member.
+              Reassign {reassignSummary(moveKinds, selectedItems.length, selectedGroups.length)} from <span className="font-mono">{member.username}</span>. Choose the dummy user or a new user.
+            </p>
+          }
+        />
+      )}
+      {pickKind && member && (
+        <RecipientPickerDialog
+          title={pickKind === "manager" ? "Reassign items to a co-manager" : "Reassign items to a co-member"}
+          people={pickKind === "manager" ? recipients?.managers || [] : recipients?.members || []}
+          pending={moving}
+          confirmLabel={pickKind === "manager" ? "Reassign to co-manager" : "Reassign to co-member"}
+          onConfirm={(target) => void onReassign(target)}
+          onCancel={() => { if (!moving) setPickKind(null); }}
+          description={
+            <p>
+              Group membership stays the same. Reassign {selectedItems.length} item{selectedItems.length === 1 ? "" : "s"} from <span className="font-mono">{member.username}</span>
+              {groupNames ? <> in {groupNames}</> : null} to another {pickKind === "manager" ? "manager" : "member"} of the group
+              {pickKind === "manager" ? ". The current owner is also a co-manager" : ""}.
             </p>
           }
         />
@@ -371,7 +433,7 @@ export function MemberPage() {
   );
 }
 
-function assignSummary(kinds: ("items" | "groups")[], itemCount: number, groupCount: number) {
+function reassignSummary(kinds: ("items" | "groups")[], itemCount: number, groupCount: number) {
   const parts: string[] = [];
   if (kinds.includes("items")) parts.push(`${itemCount} item${itemCount === 1 ? "" : "s"}`);
   if (kinds.includes("groups")) parts.push(`${groupCount} group${groupCount === 1 ? "" : "s"}`);
@@ -379,11 +441,11 @@ function assignSummary(kinds: ("items" | "groups")[], itemCount: number, groupCo
   return parts[0] || "them";
 }
 
-function assignLabel(kinds: ("items" | "groups")[]) {
-  if (kinds.includes("items") && kinds.includes("groups")) return "Assign selected items and groups";
-  if (kinds.includes("items")) return "Assign selected items";
-  if (kinds.includes("groups")) return "Assign selected groups";
-  return "Assign selected";
+function reassignLabel(kinds: ("items" | "groups")[]) {
+  if (kinds.includes("items") && kinds.includes("groups")) return "Reassign selected items and groups";
+  if (kinds.includes("items")) return "Reassign selected items";
+  if (kinds.includes("groups")) return "Reassign selected groups";
+  return "Reassign selected";
 }
 
 function changeBlockers(input: {

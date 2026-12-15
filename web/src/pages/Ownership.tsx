@@ -339,11 +339,15 @@ function ItemOwnershipPage() {
           dummyUsername={dummyUsername}
           pending={pending}
           confirmLabel="Move selected items"
+          managers={recipients?.managers}
+          members={recipients?.members}
+          groupNames={groupNames || undefined}
+          excludeUsername={ownerPerson.username}
           onConfirm={(target) => void onMove(target)}
           onCancel={() => { if (!pending) setConfirmMove(false); }}
           description={
             <p>
-              Move {selected.length} item{selected.length === 1 ? "" : "s"} from <span className="font-mono">{ownerPerson.username}</span>. Choose the dummy user or another member.
+              Move {selected.length} item{selected.length === 1 ? "" : "s"} from <span className="font-mono">{ownerPerson.username}</span>. Choose the dummy user or a new user.
             </p>
           }
         />
@@ -495,33 +499,33 @@ function GroupOwnershipPage() {
                   const pageIds = rows.map((record) => record.id);
                   const pageSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id));
                   return (
-                    <div className="overflow-x-auto">
+              <div className="overflow-x-auto">
                       <Table className="w-full text-left text-sm">
-                        <thead className="text-slate-500">
-                          <tr>
-                            <th className="w-10 py-2">
-                              <input
-                                type="checkbox"
+                  <thead className="text-slate-500">
+                    <tr>
+                      <th className="w-10 py-2">
+                        <input
+                          type="checkbox"
                                 aria-label="Select page"
                                 checked={pageSelected}
                                 onChange={() => setSelected((current) => pageSelected ? current.filter((id) => !pageIds.includes(id)) : [...new Set([...current, ...pageIds])])}
-                              />
-                            </th>
-                            <th>Title</th>
-                          </tr>
-                        </thead>
-                        <tbody>
+                        />
+                      </th>
+                      <th>Title</th>
+                    </tr>
+                  </thead>
+                  <tbody>
                           {rows.map((record) => (
-                            <tr key={record.id} className="border-t border-slate-100">
-                              <td className="py-2">
-                                <input type="checkbox" aria-label={record.title} checked={selected.includes(record.id)} onChange={() => toggle(record.id)} />
-                              </td>
-                              <td className="pr-3">{record.title}</td>
-                            </tr>
-                          ))}
-                        </tbody>
+                      <tr key={record.id} className="border-t border-slate-100">
+                        <td className="py-2">
+                          <input type="checkbox" aria-label={record.title} checked={selected.includes(record.id)} onChange={() => toggle(record.id)} />
+                        </td>
+                        <td className="pr-3">{record.title}</td>
+                      </tr>
+                    ))}
+                  </tbody>
                       </Table>
-                    </div>
+              </div>
                   );
                 }}
               </Paged>
