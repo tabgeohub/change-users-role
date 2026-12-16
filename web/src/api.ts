@@ -2,6 +2,8 @@ import type {
   ContentGroup,
   ContentItem,
   ExtensionHolder,
+  HistoryResult,
+  LicenseActivityResult,
   LicenseOption,
   ItemRecipients,
   MemberRecord,
@@ -50,15 +52,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const emptySession: Session = {
   signed_in: false,
   can_manage: false,
+  can_request: false,
+  app_role: "",
   organization: "",
   account: "",
   full_name: "",
   user_type: "",
   role: "",
+  email: "",
   people_ready: false,
   people_count: 0,
   dummy_username: "dummy",
   keycloak_enabled: false,
+  admin_email_configured: false,
 };
 
 export function getSession(signal?: AbortSignal) {
@@ -188,4 +194,24 @@ export function rollbackOwnership(owner: string, ids: string[]) {
     method: "POST",
     body: JSON.stringify({ owner, ids }),
   });
+}
+
+export function getHistory(options?: { action?: string; limit?: number; offset?: number }, signal?: AbortSignal) {
+  const query = new URLSearchParams();
+  if (options?.action) query.set("action", options.action);
+  if (options?.limit != null) query.set("limit", String(options.limit));
+  if (options?.offset != null) query.set("offset", String(options.offset));
+  const suffix = query.toString();
+  return request<HistoryResult>(`/api/history${suffix ? `?${suffix}` : ""}`, { signal });
+}
+
+export function sendAdminRequest(input: { category: string; subject: string; message: string; email?: string }) {
+  return request<{ ok: boolean; message: string }>("/api/requests", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getLicenseActivity(signal?: AbortSignal) {
+  return request<LicenseActivityResult>("/api/license-activity", { signal });
 }

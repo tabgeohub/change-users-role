@@ -17,6 +17,9 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
 from arcgis.gis import GIS
 
+from history_db import list_activity, login_counts_last_week, record_activity
+from mailer import mail_settings, send_admin_email
+
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "upgrade-users-local")
 
@@ -404,6 +407,8 @@ def keycloak_settings():
     client_id = (os.environ.get("KEYCLOAK_CLIENT_ID") or "").strip()
     client_secret = os.environ.get("KEYCLOAK_CLIENT_SECRET") or ""
     required_role = (os.environ.get("KEYCLOAK_REQUIRED_ROLE") or "").strip()
+    admin_role = (os.environ.get("KEYCLOAK_ADMIN_ROLE") or required_role).strip()
+    requester_role = (os.environ.get("KEYCLOAK_REQUESTER_ROLE") or "").strip()
     redirect_uri = (os.environ.get("KEYCLOAK_REDIRECT_URI") or "").strip()
     if not redirect_uri:
         redirect_uri = request.url_root.rstrip("/") + "/api/auth/keycloak/callback"
@@ -416,12 +421,27 @@ def keycloak_settings():
         "client_id": client_id,
         "client_secret": client_secret,
         "required_role": required_role,
+        "admin_role": admin_role,
+        "requester_role": requester_role,
         "redirect_uri": redirect_uri,
         "authorize_url": f"{realm_root}/protocol/openid-connect/auth" if realm_root else "",
         "token_url": f"{realm_root}/protocol/openid-connect/token" if realm_root else "",
         "userinfo_url": f"{realm_root}/protocol/openid-connect/userinfo" if realm_root else "",
         "logout_url": f"{realm_root}/protocol/openid-connect/logout" if realm_root else "",
     }
+
+
+def resolve_app_role(token_roles):
+    """Map Keycloak roles to workspace admin or requester. Admin wins when both match."""
+    settings = keycloak_settings()
+    roles = {str(role) for role in (token_roles or set())}
+    admin_role = settings["admin_role"]
+    requester_role = settings["requester_role"]
+    if admin_role and admin_role in roles:
+        return "admin"
+    if requester_role and requester_role in roles:
+        return "requester"
+    return None
 
 
 def _http_json(method, url, data=None, headers=None):
@@ -506,14 +526,16 @@ def person_is_viewer(person):
     return str((person or {}).get("user_type") or "").strip().lower() == "viewer"
 
 
-def remember_org_member(portal_url, person):
+def remember_org_member(portal_url, person, app_role="admin", email=""):
     """Record a Keycloak-authenticated org member. Portal actions still use the background account."""
     username = person["username"]
     session["signed_in"] = True
     session["portal_url"] = (portal_url or "").strip() or "https://www.arcgis.com"
     session["username"] = username
-    session["is_viewer"] = person_is_viewer(person)
+    session["app_role"] = app_role if app_role in {"admin", "requester"} else "admin"
+    session["is_viewer"] = person_is_viewer(person) if session["app_role"] == "admin" else False
     session["auth_method"] = "keycloak"
+    session["email"] = (email or "").strip()
     session["organization"] = org_title(background_gis(portal_url))
     session["summary"] = {
         "username": username,
@@ -1994,7 +2016,9 @@ def remember_person(user_gis, portal_url, username):
     session["portal_url"] = (portal_url or "").strip() or "https://www.arcgis.com"
     session["username"] = username.strip()
     session["is_viewer"] = signed_in_is_viewer(user_gis)
+    session["app_role"] = "viewer" if session["is_viewer"] else "admin"
     session["auth_method"] = "password"
+    session["email"] = ""
     session["organization"] = summary.get("organization") or org_title(user_gis)
     session["summary"] = {
         "username": summary.get("username") or username.strip(),
@@ -2004,19 +2028,32 @@ def remember_person(user_gis, portal_url, username):
     }
 
 
+def current_app_role():
+    role = session.get("app_role")
+    if role in {"admin", "requester", "viewer"}:
+        return role
+    if session.get("is_viewer"):
+        return "viewer"
+    return "admin" if session.get("signed_in") else ""
+
+
 def _empty_session():
     return {
         "signed_in": False,
         "can_manage": False,
+        "can_request": False,
+        "app_role": "",
         "organization": "",
         "account": "",
         "full_name": "",
         "user_type": "",
         "role": "",
+        "email": "",
         "people_ready": False,
         "people_count": 0,
         "dummy_username": dummy_username(),
         "keycloak_enabled": keycloak_settings()["enabled"],
+        "admin_email_configured": mail_settings()["configured"],
     }
 
 
@@ -2026,18 +2063,23 @@ def public_session():
     summary = session.get("summary") or {}
     portal = session.get("portal_url") or ""
     people = _people_cache.get(portal)
+    app_role = current_app_role()
     return {
         "signed_in": True,
-        "can_manage": not session.get("is_viewer"),
+        "can_manage": app_role == "admin",
+        "can_request": app_role in {"admin", "requester"},
+        "app_role": app_role,
         "organization": session.get("organization") or "",
         "account": summary.get("username") or session.get("username") or "",
         "full_name": summary.get("full_name") or "",
         "user_type": summary.get("user_type") or "",
         "role": summary.get("role") or "",
-        "people_ready": people is not None,
+        "email": session.get("email") or "",
+        "people_ready": people is not None or app_role == "requester",
         "people_count": len(people or []),
         "dummy_username": dummy_username(),
         "keycloak_enabled": keycloak_settings()["enabled"],
+        "admin_email_configured": mail_settings()["configured"],
     }
 
 
@@ -2055,9 +2097,63 @@ def require_manager():
     gis, error = require_gis()
     if error is not None:
         return None, error
-    if session.get("is_viewer"):
-        return None, (jsonify({"error": "Viewers can only search users."}), 403)
+    if current_app_role() != "admin":
+        return None, (jsonify({"error": "Administrators only."}), 403)
     return gis, None
+
+
+def require_signed_in_user():
+    gis, error = require_gis()
+    if error is not None:
+        return None, error
+    if not session.get("signed_in"):
+        return None, (jsonify({"error": "Sign in required."}), 401)
+    return gis, None
+
+
+def require_requester_or_admin():
+    gis, error = require_signed_in_user()
+    if error is not None:
+        return None, error
+    if current_app_role() not in {"admin", "requester"}:
+        return None, (jsonify({"error": "This area is for administrators and requesters."}), 403)
+    return gis, None
+
+
+def _actor():
+    summary = session.get("summary") or {}
+    return {
+        "actor_username": summary.get("username") or session.get("username") or "",
+        "actor_full_name": summary.get("full_name") or "",
+        "organization": session.get("organization") or "",
+        "portal_url": session.get("portal_url") or "",
+    }
+
+
+def log_activity(action, summary, target_username="", details=None):
+    """Save a successful admin action for the History tab."""
+    record_activity(
+        action=action,
+        summary=summary,
+        target_username=target_username or "",
+        details=details or {},
+        **_actor(),
+    )
+
+
+def log_login(method, username, full_name="", organization="", portal_url=""):
+    """Save a successful sign-in for the History tab."""
+    method_label = "Keycloak" if method == "keycloak" else "password"
+    record_activity(
+        action="user_login",
+        summary=f"{username} signed in via {method_label}.",
+        actor_username=username or "",
+        actor_full_name=full_name or "",
+        organization=organization or "",
+        portal_url=portal_url or "",
+        target_username=username or "",
+        details={"method": method},
+    )
 
 
 def _body():
@@ -2099,8 +2195,8 @@ def api_keycloak_login():
     portal_url = (request.args.get("portal_url") or "").strip()
     if not portal_url:
         return jsonify({"error": "Choose a portal before signing in."}), 400
-    if not settings["required_role"]:
-        return jsonify({"error": "KEYCLOAK_REQUIRED_ROLE is not set."}), 503
+    if not settings["admin_role"] and not settings["requester_role"]:
+        return jsonify({"error": "Set KEYCLOAK_ADMIN_ROLE and/or KEYCLOAK_REQUESTER_ROLE in .env."}), 503
     state = secrets.token_urlsafe(24)
     session["keycloak_state"] = state
     session["keycloak_portal_url"] = portal_url
@@ -2148,9 +2244,11 @@ def api_keycloak_callback():
     access_token = token.get("access_token") or ""
     claims = _decode_jwt_claims(access_token)
     roles = _token_roles(claims)
-    required = settings["required_role"]
-    if required and required not in roles:
-        return redirect("/?auth_error=" + urllib.parse.quote(f"Access denied. Keycloak role {required} is required."))
+    app_role = resolve_app_role(roles)
+    if app_role is None:
+        needed = [value for value in (settings["admin_role"], settings["requester_role"]) if value]
+        detail = " or ".join(needed) if needed else "a configured workspace role"
+        return redirect("/?auth_error=" + urllib.parse.quote(f"Access denied. Keycloak role {detail} is required."))
     userinfo = {}
     try:
         userinfo = _http_json(
@@ -2160,6 +2258,7 @@ def api_keycloak_callback():
         )
     except Exception:
         userinfo = {}
+    email = str(userinfo.get("email") or claims.get("email") or "").strip()
     try:
         actor = background_gis(portal_url)
     except Exception as exc:
@@ -2171,7 +2270,16 @@ def api_keycloak_callback():
             break
     if person is None:
         return redirect("/?auth_error=" + urllib.parse.quote("This Keycloak account is not a member of the selected portal."))
-    remember_org_member(portal_url, person)
+    remember_org_member(portal_url, person, app_role=app_role, email=email)
+    log_login(
+        "keycloak",
+        person["username"],
+        full_name=person.get("full_name") or "",
+        organization=session.get("organization") or "",
+        portal_url=portal_url,
+    )
+    if app_role == "requester":
+        return redirect("/history")
     try:
         people = _load_org_people(actor)
     except Exception as exc:
@@ -2212,6 +2320,14 @@ def api_session():
         if user_org and actor_org and user_org != actor_org:
             return jsonify({"error": "This account is not in the background account's organization."}), 403
         remember_person(user_gis, portal_url, username)
+        summary = session.get("summary") or {}
+        log_login(
+            "password",
+            summary.get("username") or username,
+            full_name=summary.get("full_name") or "",
+            organization=session.get("organization") or "",
+            portal_url=portal_url,
+        )
         try:
             people = _load_org_people(actor)
         except Exception as exc:
@@ -2365,6 +2481,32 @@ def api_member(username):
             return jsonify({"error": problem}), 400
         _forget_inventory()
         _forget_owned(user.username)
+        changes = []
+        details = {
+            "username": user.username,
+            "before": {
+                "user_type": snapshot["user_type"],
+                "user_type_id": snapshot["user_type_id"],
+                "role": snapshot["role"],
+                "role_id": snapshot["role_id"],
+            },
+            "after": {
+                "user_type": type_row["name"],
+                "user_type_id": selected_type,
+                "role": role_row["name"],
+                "role_id": selected_role,
+            },
+        }
+        if selected_type != snapshot["user_type_id"]:
+            changes.append(f"user type {snapshot['user_type']} → {type_row['name']}")
+        if selected_role != snapshot["role_id"]:
+            changes.append(f"role {snapshot['role']} → {role_row['name']}")
+        log_activity(
+            "member_update",
+            f"Updated {user.username}: {', '.join(changes) or 'member settings'}.",
+            target_username=user.username,
+            details=details,
+        )
         user = gis.users.get(username) or user
         try:
             user_types, roles = license_inventory(gis, detailed=True)
@@ -2432,6 +2574,8 @@ def api_member_reassign(username):
     lines = []
     failed = []
     moved_any = False
+    moved_items = []
+    moved_groups = []
     if "items" in kinds:
         owned = list_owned_items(gis, user.username)
         selected = _selected_owned_ids(owned, item_ids)
@@ -2439,8 +2583,9 @@ def api_member_reassign(username):
             moved, item_failed = reassign_items(gis, selected, target["username"], user.username)
             if moved:
                 moved_any = True
+                moved_items = moved
                 noun = "item" if len(moved) == 1 else "items"
-                lines.append(f"Assigned {len(moved)} {noun} to {target['username']}.")
+                lines.append(f"Reassigned {len(moved)} {noun} to {target['username']}.")
             failed.extend(item_failed)
     if "groups" in kinds:
         owned = list_owned_groups(gis, user.username)
@@ -2449,8 +2594,9 @@ def api_member_reassign(username):
             moved, group_failed = reassign_groups(gis, selected, target["username"])
             if moved:
                 moved_any = True
+                moved_groups = moved
                 noun = "group" if len(moved) == 1 else "groups"
-                lines.append(f"Assigned {len(moved)} {noun} to {target['username']}.")
+                lines.append(f"Reassigned {len(moved)} {noun} to {target['username']}.")
             failed.extend(group_failed)
     _forget_owned(user.username)
     _forget_owned(target["username"])
@@ -2461,13 +2607,28 @@ def api_member_reassign(username):
     if failed:
         detail = "; ".join(failed)
         if moved_any:
-            message = f"{' '.join(lines)} Could not assign {len(failed)}: {detail}"
+            message = f"{' '.join(lines)} Could not reassign {len(failed)}: {detail}"
         else:
-            message = f"Could not assign them. {detail}"
+            message = f"Could not reassign them. {detail}"
     elif moved_any:
         message = " ".join(lines)
     else:
-        message = "This member has nothing to assign."
+        message = "This member has nothing to reassign."
+    if moved_any:
+        if moved_items:
+            log_activity(
+                "item_reassign",
+                f"Reassigned {len(moved_items)} item{'s' if len(moved_items) != 1 else ''} from {user.username} to {target['username']}.",
+                target_username=target["username"],
+                details={"from": user.username, "to": target["username"], "item_ids": moved_items, "failed": failed},
+            )
+        if moved_groups:
+            log_activity(
+                "group_reassign",
+                f"Reassigned {len(moved_groups)} group{'s' if len(moved_groups) != 1 else ''} from {user.username} to {target['username']}.",
+                target_username=target["username"],
+                details={"from": user.username, "to": target["username"], "group_ids": moved_groups, "failed": failed},
+            )
     return jsonify({
         "ok": moved_any and not failed,
         "message": message,
@@ -3253,6 +3414,18 @@ def api_extension_transfer(extension_id):
     if failure is not None:
         message, status = failure
         return jsonify({"error": message}), status
+    extension = (payload or {}).get("extension") or {}
+    log_activity(
+        "extension_transfer",
+        payload.get("message") or f"Moved extension {extension_id}.",
+        target_username=body.get("target") or "",
+        details={
+            "extension_id": extension_id,
+            "extension_name": extension.get("name") or extension_id,
+            "from": body.get("source") or "",
+            "to": body.get("target") or "",
+        },
+    )
     return jsonify(payload)
 
 
@@ -3269,6 +3442,17 @@ def api_extension_assign(extension_id):
     if failure is not None:
         message, status = failure
         return jsonify({"error": message}), status
+    extension = (payload or {}).get("extension") or {}
+    log_activity(
+        "extension_assign",
+        payload.get("message") or f"Assigned extension {extension_id}.",
+        target_username=body.get("username") or "",
+        details={
+            "extension_id": extension_id,
+            "extension_name": extension.get("name") or extension_id,
+            "to": body.get("username") or "",
+        },
+    )
     return jsonify(payload)
 
 
@@ -3310,6 +3494,188 @@ def api_catalog():
     return jsonify({"user_types": user_types, "roles": roles})
 
 
+@app.route("/api/history")
+def api_history():
+    gis, error = require_requester_or_admin()
+    if error is not None:
+        return error
+    try:
+        limit = int(request.args.get("limit") or 100)
+    except ValueError:
+        limit = 100
+    try:
+        offset = int(request.args.get("offset") or 0)
+    except ValueError:
+        offset = 0
+    action = (request.args.get("action") or "").strip() or None
+    app_role = current_app_role()
+    actor = None
+    if app_role == "requester":
+        actor = session.get("username") or (session.get("summary") or {}).get("username") or ""
+        if not actor:
+            return jsonify({"error": "Could not determine the signed-in user."}), 400
+    try:
+        payload = list_activity(limit=limit, offset=offset, action=action, actor_username=actor)
+        payload["logins_last_week"] = login_counts_last_week(actor_username=actor)
+        payload["scope"] = "self" if actor else "organization"
+    except Exception as exc:
+        return jsonify({"error": f"Could not load activity history. {exc}"}), 503
+    return jsonify(payload)
+
+
+_LICENSE_ACTIVITY_TABS = (
+    {
+        "id": "professional_plus",
+        "label": "Professional Plus",
+        "type_ids": {"gisprofessionaladvut"},
+        "name_tokens": ("professional plus",),
+    },
+    {
+        "id": "professional",
+        "label": "Professional",
+        "type_ids": {"gisprofessionalstdut"},
+        "name_tokens": ("professional",),
+    },
+    {
+        "id": "creator",
+        "label": "Creator",
+        "type_ids": {"creatorut", "advancedut"},
+        "name_tokens": ("creator",),
+    },
+)
+
+
+def _matches_license_tab(person, tab):
+    type_id = str(person.get("user_type_id") or "").strip().lower()
+    if type_id in tab["type_ids"]:
+        return True
+    name = str(person.get("user_type") or "").strip().lower()
+    if not name:
+        return False
+    # Avoid treating "Professional Plus" as plain Professional.
+    if tab["id"] == "professional":
+        if "plus" in name:
+            return False
+        return name == "professional" or name.endswith(" professional")
+    return any(token == name or token in name for token in tab["name_tokens"])
+
+
+@app.route("/api/license-activity")
+def api_license_activity():
+    """Members by license type, split into last-week sign-ins vs everyone else."""
+    gis, error = require_manager()
+    if error is not None:
+        return error
+    try:
+        people = org_people(gis)
+    except Exception as exc:
+        return jsonify({"error": f"Could not load organization members. {exc}"}), 502
+    try:
+        logins = login_counts_last_week()
+    except Exception as exc:
+        return jsonify({"error": f"Could not load sign-in history. {exc}"}), 503
+    login_by_user = {
+        str(row.get("username") or "").lower(): row
+        for row in (logins.get("users") or [])
+        if row.get("username")
+    }
+    tabs = []
+    for tab in _LICENSE_ACTIVITY_TABS:
+        matched = [person for person in people if _matches_license_tab(person, tab)]
+        matched.sort(key=lambda item: ((item.get("full_name") or item["username"]).lower(), item["username"].lower()))
+        active = []
+        inactive = []
+        for person in matched:
+            key = str(person.get("username") or "").lower()
+            login = login_by_user.get(key)
+            row = {
+                **person,
+                "logins": int((login or {}).get("logins") or 0),
+                "last_login_at": (login or {}).get("last_login_at") or "",
+            }
+            if login:
+                active.append(row)
+            else:
+                inactive.append(row)
+        active.sort(key=lambda item: (-item["logins"], (item.get("full_name") or item["username"]).lower()))
+        tabs.append(
+            {
+                "id": tab["id"],
+                "label": tab["label"],
+                "active": active,
+                "inactive": inactive,
+                "active_count": len(active),
+                "inactive_count": len(inactive),
+                "total": len(matched),
+            }
+        )
+    return jsonify({"days": 7, "tabs": tabs})
+
+
+@app.route("/api/requests", methods=["POST"])
+def api_requests():
+    gis, error = require_requester_or_admin()
+    if error is not None:
+        return error
+    body = _body()
+    subject = (body.get("subject") or "").strip()
+    message = (body.get("message") or "").strip()
+    category = (body.get("category") or "other").strip().lower()
+    allowed = {"role", "user_type", "items", "groups", "extensions", "other"}
+    if category not in allowed:
+        category = "other"
+    if not subject or not message:
+        return jsonify({"error": "Enter a subject and message."}), 400
+    if len(subject) > 200:
+        return jsonify({"error": "Keep the subject under 200 characters."}), 400
+    if len(message) > 5000:
+        return jsonify({"error": "Keep the message under 5000 characters."}), 400
+    summary = session.get("summary") or {}
+    username = summary.get("username") or session.get("username") or ""
+    full_name = summary.get("full_name") or username
+    reply_to = (body.get("email") or session.get("email") or "").strip()
+    labels = {
+        "role": "Role change",
+        "user_type": "User type change",
+        "items": "Item ownership",
+        "groups": "Group ownership",
+        "extensions": "Extensions / licenses",
+        "other": "Other request",
+    }
+    category_label = labels[category]
+    mail_body = (
+        f"Workspace request from {full_name} ({username})\n"
+        f"Organization: {session.get('organization') or '—'}\n"
+        f"Portal: {session.get('portal_url') or '—'}\n"
+        f"Category: {category_label}\n"
+        f"Reply-to: {reply_to or '—'}\n"
+        f"\n"
+        f"Subject: {subject}\n"
+        f"\n"
+        f"{message}\n"
+    )
+    try:
+        sent = send_admin_email(f"[Workspace] {subject}", mail_body, reply_to=reply_to)
+    except Exception as exc:
+        return jsonify({"error": f"Could not send the request email. {exc}"}), 503
+    log_activity(
+        "admin_request",
+        f"Sent request to admin: {subject}",
+        target_username=username,
+        details={
+            "category": category,
+            "subject": subject,
+            "message": message,
+            "email": reply_to,
+            "admin_email": sent.get("to") or "",
+        },
+    )
+    return jsonify({
+        "ok": True,
+        "message": f"Request sent to {sent.get('to') or 'the administrator'}.",
+    })
+
+
 def _ownership_response(gis, kind):
     context = _ownership_lookup(gis)
     owner = context["owner"]
@@ -3344,6 +3710,13 @@ def api_items():
         _forget_owned(owner["username"])
         _forget_owned(target["username"])
         message, category = _move_message("item", moved, failed, target["username"])
+        if moved:
+            log_activity(
+                "item_reassign",
+                f"Reassigned {len(moved)} item{'s' if len(moved) != 1 else ''} from {owner['username']} to {target['username']}.",
+                target_username=target["username"],
+                details={"from": owner["username"], "to": target["username"], "item_ids": moved, "failed": failed},
+            )
         payload = _ownership_response(gis, "items")
         payload["message"] = message
         payload["ok"] = category == "success"
@@ -3384,6 +3757,13 @@ def api_items_rollback():
     else:
         message = "Select at least one item."
         category = "error"
+    if moved:
+        log_activity(
+            "item_rollback",
+            message,
+            target_username=", ".join(returned_to),
+            details={"from": owner["username"], "to": returned_to, "item_ids": moved, "failed": failed},
+        )
     payload = _ownership_response(gis, "items")
     payload["message"] = message
     payload["ok"] = category == "success"
@@ -3433,6 +3813,13 @@ def api_groups():
         _forget_owned(owner["username"])
         _forget_owned(target["username"])
         message, category = _move_message("group", moved, failed, target["username"])
+        if moved:
+            log_activity(
+                "group_reassign",
+                f"Reassigned {len(moved)} group{'s' if len(moved) != 1 else ''} from {owner['username']} to {target['username']}.",
+                target_username=target["username"],
+                details={"from": owner["username"], "to": target["username"], "group_ids": moved, "failed": failed},
+            )
         payload = _ownership_response(gis, "groups")
         payload["message"] = message
         payload["ok"] = category == "success"

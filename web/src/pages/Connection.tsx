@@ -55,7 +55,7 @@ export function ConnectionPage() {
             <p className="text-sm text-slate-500">Keycloak is not configured. Set KEYCLOAK_* values in .env.</p>
           )}
         </div>
-        <p className="connection-note">Viewers can search members, items, and groups. Management tools are available to other user types. Portal actions use the configured background account.</p>
+        <p className="connection-note">Administrators manage members, ownership, and licenses. Requesters can view their own activity and send a form to the administrator by email.</p>
       </section>
       </div>
     </div>

@@ -1,15 +1,19 @@
 export type Session = {
   signed_in: boolean;
   can_manage: boolean;
+  can_request?: boolean;
+  app_role?: "" | "admin" | "requester" | "viewer";
   organization: string;
   account: string;
   full_name: string;
   user_type: string;
   role: string;
+  email?: string;
   people_ready?: boolean;
   people_count?: number;
   dummy_username?: string;
   keycloak_enabled?: boolean;
+  admin_email_configured?: boolean;
 };
 
 export type Person = {
@@ -107,4 +111,59 @@ export type OwnershipResult = {
   records: ContentItem[] | ContentGroup[];
   message?: string;
   ok?: boolean;
+};
+
+export type ActivityEvent = {
+  id: number;
+  created_at: string;
+  actor_username: string;
+  actor_full_name: string;
+  organization: string;
+  portal_url: string;
+  action: string;
+  summary: string;
+  target_username: string;
+  details: Record<string, unknown>;
+};
+
+export type LoginWeekUser = {
+  username: string;
+  full_name: string;
+  logins: number;
+  last_login_at: string;
+};
+
+export type LoginWeekSummary = {
+  days: number;
+  total_logins: number;
+  users: LoginWeekUser[];
+};
+
+export type HistoryResult = {
+  events: ActivityEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+  logins_last_week?: LoginWeekSummary;
+  scope?: "self" | "organization";
+};
+
+export type LicenseActivityUser = Person & {
+  logins: number;
+  last_login_at: string;
+};
+
+export type LicenseActivityTab = {
+  id: string;
+  label: string;
+  active: LicenseActivityUser[];
+  inactive: LicenseActivityUser[];
+  active_count: number;
+  inactive_count: number;
+  total: number;
+};
+
+export type LicenseActivityResult = {
+  days: number;
+  tabs: LicenseActivityTab[];
 };

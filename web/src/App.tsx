@@ -5,8 +5,11 @@ import type { Person, Session } from "./types";
 import { CatalogPage } from "./pages/Catalog";
 import { ExtensionsPage } from "./pages/Extensions";
 import { ConnectionPage } from "./pages/Connection";
+import { HistoryPage } from "./pages/History";
+import { LicenseActivityPage } from "./pages/LicenseActivity";
 import { MemberPage } from "./pages/Member";
 import { OwnershipPage } from "./pages/Ownership";
+import { RequestPage } from "./pages/Request";
 import { SearchPage } from "./pages/Search";
 import { ManyUsersPage } from "./pages/Users";
 
@@ -27,17 +30,32 @@ export function useSession() {
   return value;
 }
 
-function RequireAuth({ manager, children }: { manager?: boolean; children: ReactNode }) {
+function homePath(session: Session) {
+  if (session.app_role === "requester") return "/history";
+  return "/users/many";
+}
+
+function RequireAuth({ manager, requester, children }: { manager?: boolean; requester?: boolean; children: ReactNode }) {
   const { session } = useSession();
   if (!session.signed_in) return <Navigate to="/" replace />;
-  if (manager && !session.can_manage) return <Navigate to="/users/many" replace />;
+  if (manager && !session.can_manage) return <Navigate to={homePath(session)} replace />;
+  if (requester && !session.can_request) return <Navigate to={homePath(session)} replace />;
   return children;
 }
 
-const navigation = [
-  { label: "Workspace", items: [["/", "Connection", "connection"], ["/users/many", "Find users", "users"], ["/search/items", "Search items", "items"], ["/search/groups", "Search groups", "groups"]] },
-  { label: "Administration", items: [["/types", "Roles & user types", "roles"], ["/extensions", "Extensions & licenses", "extensions"], ["/items", "Item ownership", "transfer"], ["/groups", "Group ownership", "transfer"]] },
-];
+type NavItem = [string, string, string];
+
+function navigationFor(session: Session) {
+  if (session.app_role === "requester") {
+    return [
+      { label: "My workspace", items: [["/history", "My activity", "history"], ["/request", "Request", "request"]] as NavItem[] },
+    ];
+  }
+  return [
+    { label: "Workspace", items: [["/", "Connection", "connection"], ["/users/many", "Find users", "users"], ["/search/items", "Search items", "items"], ["/search/groups", "Search groups", "groups"]] as NavItem[] },
+    { label: "Administration", items: [["/types", "Roles & user types", "roles"], ["/extensions", "Extensions & licenses", "extensions"], ["/items", "Item ownership", "transfer"], ["/groups", "Group ownership", "transfer"], ["/license-activity", "License activity", "licenses"], ["/history", "History", "history"], ["/request", "Request", "request"]] as NavItem[] },
+  ];
+}
 
 function NavIcon({ name }: { name: string }) {
   const paths: Record<string, string> = {
@@ -48,6 +66,9 @@ function NavIcon({ name }: { name: string }) {
     roles: "m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3m-4 9 3 3 5-6",
     extensions: "M4 4h6V2h4v2h6v6h2v4h-2v6h-6v2h-4v-2H4v-6H2v-4h2z",
     transfer: "M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4",
+    history: "M12 8v5l3 2m6-2a9 9 0 1 1-9-9 9 9 0 0 1 9 9",
+    request: "M4 4h16v12H5.17L4 17.17V4m4 4h8M8 12h5",
+    licenses: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2m-6 9 2 2 4-4",
   };
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] || paths.items} /></svg>;
 }
@@ -58,6 +79,7 @@ function Shell() {
   const { pathname } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const navigation = navigationFor(session);
   const current = navigation.flatMap(group => group.items).find(item => item[0] === pathname)?.[1] || "Member details";
   useEffect(() => { setMenuOpen(false); document.title = `${current} · ArcGIS Workspace`; }, [pathname, current]);
 
@@ -76,7 +98,7 @@ function Shell() {
           <button className="mobile-toggle" aria-label="Toggle navigation" aria-expanded={menuOpen} aria-controls="workspace-nav" onClick={() => setMenuOpen(!menuOpen)}>Menu</button>
         </div>
         <nav id="workspace-nav" className={`workspace-nav ${menuOpen ? "is-open" : ""}`} aria-label="Main navigation">
-          {navigation.map((group, index) => (index === 0 || session.can_manage) && <div className="nav-group" key={group.label}>
+          {navigation.map((group) => (session.app_role === "requester" || group.label === "Workspace" || session.can_manage) && <div className="nav-group" key={group.label}>
             <p className="nav-label">{group.label}</p>
             {group.items.filter(([path]) => path === "/" ? !session.signed_in : session.signed_in).map(([path, label, icon]) => <NavLink key={path} to={path} end className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}><NavIcon name={icon} />{label}</NavLink>)}
           </div>)}
@@ -132,7 +154,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!session?.signed_in) {
+    if (!session?.signed_in || session.app_role === "requester") {
       setPeople([]);
       setPeopleError("");
       setPeopleLoading(false);
@@ -154,7 +176,7 @@ export function App() {
         if (!controller.signal.aborted) setPeopleLoading(false);
       });
     return () => controller.abort();
-  }, [session?.signed_in, session?.organization, session?.people_count]);
+  }, [session?.signed_in, session?.app_role, session?.organization, session?.people_count]);
 
   const value = useMemo(
     () => (session ? { session, setSession, people, peopleLoading, peopleError, refreshPeople } : null),
@@ -165,16 +187,18 @@ export function App() {
     return <p className="p-8 text-slate-500">Loading…</p>;
   }
 
-  if (value.session.signed_in && value.session.people_ready === false) {
+  if (value.session.signed_in && value.session.app_role !== "requester" && value.session.people_ready === false) {
     return <p className="p-8 text-slate-500">Loading organization members…</p>;
   }
+
+  const signedInHome = homePath(value.session);
 
   return (
     <SessionContext.Provider value={value}>
       <BrowserRouter>
         <Routes>
           <Route element={<Shell />}>
-            <Route path="/" element={value.session.signed_in ? <Navigate to="/users/many" replace /> : <ConnectionPage />} />
+            <Route path="/" element={value.session.signed_in ? <Navigate to={signedInHome} replace /> : <ConnectionPage />} />
             <Route path="/users" element={<Navigate to="/users/many" replace />} />
             <Route path="/users/many" element={<RequireAuth><ManyUsersPage /></RequireAuth>} />
             <Route path="/search" element={<Navigate to="/search/items" replace />} />
@@ -186,6 +210,9 @@ export function App() {
             <Route path="/extensions" element={<RequireAuth manager><ExtensionsPage /></RequireAuth>} />
             <Route path="/items" element={<RequireAuth manager><OwnershipPage key="items" kind="items" /></RequireAuth>} />
             <Route path="/groups" element={<RequireAuth manager><OwnershipPage key="groups" kind="groups" /></RequireAuth>} />
+            <Route path="/license-activity" element={<RequireAuth manager><LicenseActivityPage /></RequireAuth>} />
+            <Route path="/history" element={<RequireAuth requester><HistoryPage /></RequireAuth>} />
+            <Route path="/request" element={<RequireAuth requester><RequestPage /></RequireAuth>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>
