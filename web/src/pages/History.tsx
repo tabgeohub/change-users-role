@@ -7,7 +7,8 @@ import { inputClass } from "./Connection";
 
 const ACTION_LABELS: Record<string, string> = {
   user_login: "Sign-in",
-  member_update: "Member update",
+  user_logout: "Sign-out",
+  member_update: "Role or user type",
   item_reassign: "Item reassign",
   group_reassign: "Group reassign",
   item_rollback: "Item rollback",
@@ -19,6 +20,7 @@ const ACTION_LABELS: Record<string, string> = {
 const FILTERS = [
   { value: "", label: "All activity" },
   { value: "user_login", label: "Sign-ins" },
+  { value: "user_logout", label: "Sign-outs" },
   { value: "admin_request", label: "Admin requests" },
   { value: "member_update", label: "Roles & user types" },
   { value: "item_reassign", label: "Item reassign" },
@@ -40,30 +42,46 @@ function formatWhen(value: string) {
   });
 }
 
-function detailLines(event: ActivityEvent) {
+function textList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(textList);
+  if (value == null || value === "") return [];
+  return [String(value)];
+}
+
+function personLabel(name: unknown, username: unknown) {
+  const names = textList(name);
+  const users = textList(username);
+  if (names.length && users.length && names.join(", ") !== users.join(", ")) {
+    return `${names.join(", ")} (${users.join(", ")})`;
+  }
+  return names.join(", ") || users.join(", ") || "";
+}
+
+function sideLabel(event: ActivityEvent, side: "from" | "to") {
+  const details = event.details || {};
+  if (event.action === "member_update") {
+    const block = details[side === "from" ? "before" : "after"] as { user_type?: string; role?: string } | undefined;
+    if (block) return [block.user_type, block.role].filter(Boolean).join(" · ") || "—";
+  }
+  const named = personLabel(details[`${side}_name`], details[`${side}_username`] || details[side]);
+  return named || "—";
+}
+
+function whatChanged(event: ActivityEvent) {
   const details = event.details || {};
   const lines: string[] = [];
-  if (event.action === "user_login" && details.method) {
-    lines.push(details.method === "keycloak" ? "Keycloak SSO" : "Password");
+  const names = [...new Set([...textList(details.items), ...textList(details.groups), ...textList(details.item_ids), ...textList(details.group_ids)])];
+  const summary = event.summary || "";
+  if (event.action === "user_login") {
+    const license = [details.user_type, details.role].filter(Boolean).join(", ");
+    if (license) lines.push(license);
   }
-  if (event.action === "admin_request") {
-    if (details.category) lines.push(`Category: ${String(details.category)}`);
-    if (details.subject) lines.push(`Subject: ${String(details.subject)}`);
-  }
-  if (details.from || details.to) {
-    lines.push(`${details.from || "—"} → ${details.to || "—"}`);
-  }
-  if (details.before && details.after) {
-    const before = details.before as { user_type?: string; role?: string };
-    const after = details.after as { user_type?: string; role?: string };
-    if (before.user_type !== after.user_type) lines.push(`Type: ${before.user_type || "—"} → ${after.user_type || "—"}`);
-    if (before.role !== after.role) lines.push(`Role: ${before.role || "—"} → ${after.role || "—"}`);
-  }
-  if (details.extension_name) lines.push(String(details.extension_name));
-  const itemIds = details.item_ids as string[] | undefined;
-  const groupIds = details.group_ids as string[] | undefined;
-  if (itemIds?.length) lines.push(`${itemIds.length} item${itemIds.length === 1 ? "" : "s"}`);
-  if (groupIds?.length) lines.push(`${groupIds.length} group${groupIds.length === 1 ? "" : "s"}`);
+  if (names.length && !names.some((name) => summary.includes(name))) lines.push(names.join(", "));
+  if (event.action === "admin_request" && details.category_label) lines.push(String(details.category_label));
+  if (details.outcome === "partial") lines.push("Part of this action failed.");
+  if (details.outcome === "failed") lines.push("The portal rejected this action.");
+  const failed = textList(details.failed);
+  if (failed.length) lines.push(`Failed: ${failed.join("; ")}`);
   return lines;
 }
 
@@ -112,8 +130,8 @@ export function HistoryPage() {
       <h2 className="text-xl font-semibold">{selfOnly ? "My activity" : "History"}</h2>
       <p className="mt-2 text-slate-500">
         {selfOnly
-          ? "Your sign-ins and requests sent from this workspace."
-          : "Activity from this workspace: sign-ins, member role and user type changes, item and group reassignments, and extension assignments."}
+          ? "Your sign-ins, sign-outs, and requests. Each row shows what you did."
+          : "Every workspace action: who signed in, who made the change, what changed, and for items, groups, and extensions who it moved from and to."}
       </p>
 
       <div className="mt-6">
@@ -183,34 +201,36 @@ export function HistoryPage() {
             <thead className="text-slate-500">
               <tr>
                 <th className="py-2 pr-3">When</th>
+                <th className="pr-3">Who</th>
                 <th className="pr-3">Action</th>
-                <th className="pr-3">Summary</th>
-                <th className="pr-3">By</th>
-                <th>Target</th>
+                <th className="pr-3">What changed</th>
+                <th className="pr-3">From</th>
+                <th>To</th>
               </tr>
             </thead>
             <tbody>
               {events.map((event) => {
-                const extras = detailLines(event);
+                const lines = whatChanged(event);
                 return (
                   <tr key={event.id} className="border-t border-slate-100 align-top">
                     <td className="py-2 pr-3 whitespace-nowrap">{formatWhen(event.created_at)}</td>
-                    <td className="pr-3 whitespace-nowrap">{ACTION_LABELS[event.action] || event.action}</td>
-                    <td className="pr-3">
-                      <div>{event.summary}</div>
-                      {extras.length > 0 && (
-                        <ul className="mt-1 list-disc pl-4 text-slate-500">
-                          {extras.map((line) => <li key={line}>{line}</li>)}
-                        </ul>
-                      )}
-                    </td>
                     <td className="pr-3">
                       <div>{event.actor_full_name || event.actor_username || "—"}</div>
                       {event.actor_username && event.actor_full_name && (
                         <div className="font-mono text-xs text-slate-500">{event.actor_username}</div>
                       )}
                     </td>
-                    <td className="font-mono">{event.target_username || "—"}</td>
+                    <td className="pr-3 whitespace-nowrap">{ACTION_LABELS[event.action] || event.action}</td>
+                    <td className="pr-3">
+                      <div>{event.summary}</div>
+                      {lines.length > 0 && (
+                        <ul className="mt-1 list-disc pl-4 text-slate-500">
+                          {lines.map((line) => <li key={line}>{line}</li>)}
+                        </ul>
+                      )}
+                    </td>
+                    <td className="pr-3">{sideLabel(event, "from")}</td>
+                    <td>{sideLabel(event, "to")}</td>
                   </tr>
                 );
               })}

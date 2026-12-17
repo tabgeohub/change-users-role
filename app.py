@@ -2182,28 +2182,104 @@ def _actor():
 
 
 def log_activity(action, summary, target_username="", details=None):
-    """Save a successful admin action for the History tab."""
+    """Save one workspace action for the History tab."""
+    payload = dict(details or {})
+    actor = _actor()
+    payload.setdefault("actor_username", actor["actor_username"])
+    payload.setdefault("actor_full_name", actor["actor_full_name"])
     record_activity(
         action=action,
         summary=summary,
         target_username=target_username or "",
-        details=details or {},
-        **_actor(),
+        details=payload,
+        **actor,
     )
+
+
+def _person_bits(person):
+    if isinstance(person, dict):
+        username = person.get("username") or ""
+        full_name = person.get("full_name") or person.get("fullName") or ""
+    else:
+        username = getattr(person, "username", None) or ""
+        full_name = getattr(person, "fullName", None) or ""
+    return str(username or ""), str(full_name or "")
+
+
+def _title_phrase(titles, kind):
+    names = [str(title) for title in titles if title]
+    noun = kind if len(names) == 1 else f"{kind}s"
+    if not names:
+        return ""
+    if len(names) <= 8:
+        return f"{len(names)} {noun} ({', '.join(names)})"
+    return f"{len(names)} {noun}"
 
 
 def log_login(method, username, full_name="", organization="", portal_url=""):
     """Save a successful sign-in for the History tab."""
     method_label = "Keycloak" if method == "keycloak" else "password"
+    summary_row = session.get("summary") or {}
+    user_type = summary_row.get("user_type") or ""
+    role = summary_row.get("role") or ""
+    app_role = session.get("app_role") or ""
     record_activity(
         action="user_login",
         summary=f"{username} signed in via {method_label}.",
         actor_username=username or "",
-        actor_full_name=full_name or "",
+        actor_full_name=full_name or summary_row.get("full_name") or "",
         organization=organization or "",
         portal_url=portal_url or "",
         target_username=username or "",
-        details={"method": method},
+        details={
+            "method": method,
+            "user_type": user_type,
+            "role": role,
+            "app_role": app_role,
+            "what": f"Signed in via {method_label}" + (f" as {user_type}, {role}" if user_type or role else ""),
+        },
+    )
+
+
+def log_transfer(action, kind, titles, source, target, failed=None):
+    """Record an item or group move, including a move the portal rejected."""
+    names = [str(title) for title in (titles or []) if title]
+    problems = [str(item) for item in (failed or []) if item]
+    if not names and not problems:
+        return
+    source_username, source_name = _person_bits(source)
+    target_username, target_name = _person_bits(target)
+    if isinstance(target, (list, tuple, set)):
+        target_username = ", ".join(str(item) for item in target if item)
+        target_name = ""
+    actor_name = _actor()["actor_username"] or "Someone"
+    phrase = _title_phrase(names, kind)
+    if names and not problems:
+        summary = f"{actor_name} reassigned {phrase} from {source_username} to {target_username}."
+        outcome = "success"
+    elif names and problems:
+        summary = f"{actor_name} reassigned {phrase} from {source_username} to {target_username}. {len(problems)} failed."
+        outcome = "partial"
+    else:
+        summary = f"{actor_name} could not reassign {kind}s from {source_username} to {target_username}."
+        outcome = "failed"
+    key = "items" if kind == "item" else "groups"
+    log_activity(
+        action,
+        summary,
+        target_username=target_username,
+        details={
+            "what": phrase or f"{kind} reassignment failed",
+            "from": source_username,
+            "to": target_username,
+            "from_username": source_username,
+            "from_name": source_name,
+            "to_username": target_username,
+            "to_name": target_name,
+            key: names,
+            "failed": problems,
+            "outcome": outcome,
+        },
     )
 
 
@@ -2347,6 +2423,15 @@ def api_keycloak_callback():
 @app.route("/api/session", methods=["GET", "POST", "DELETE"])
 def api_session():
     if request.method == "DELETE":
+        if session.get("signed_in"):
+            summary_row = session.get("summary") or {}
+            username = summary_row.get("username") or session.get("username") or ""
+            log_activity(
+                "user_logout",
+                f"{username} signed out.",
+                target_username=username,
+                details={"what": "Signed out", "method": session.get("auth_method") or ""},
+            )
         _forget_inventory()
         _forget_people()
         session.clear()
@@ -2532,6 +2617,29 @@ def api_member(username):
             return jsonify({"error": blockers[0], "blockers": blockers}), 400
         problem = apply_member_change(user, selected_type, selected_role)
         if problem:
+            if "was updated" in problem:
+                log_activity(
+                    "member_update",
+                    f"{(_actor()['actor_username'] or 'Someone')} changed {user.username}. {problem}",
+                    target_username=user.username,
+                    details={
+                        "what": problem,
+                        "username": user.username,
+                        "outcome": "partial",
+                        "before": {
+                            "user_type": snapshot["user_type"],
+                            "user_type_id": snapshot["user_type_id"],
+                            "role": snapshot["role"],
+                            "role_id": snapshot["role_id"],
+                        },
+                        "after": {
+                            "user_type": type_row["name"],
+                            "user_type_id": selected_type,
+                            "role": role_row["name"],
+                            "role_id": selected_role,
+                        },
+                    },
+                )
             return jsonify({"error": problem}), 400
         _forget_inventory()
         _forget_owned(user.username)
@@ -2555,11 +2663,20 @@ def api_member(username):
             changes.append(f"user type {snapshot['user_type']} → {type_row['name']}")
         if selected_role != snapshot["role_id"]:
             changes.append(f"role {snapshot['role']} → {role_row['name']}")
+        what = ", ".join(changes) or "member settings"
+        actor_name = _actor()["actor_username"] or "Someone"
+        member_name = getattr(user, "fullName", None) or user.username
         log_activity(
             "member_update",
-            f"Updated {user.username}: {', '.join(changes) or 'member settings'}.",
+            f"{actor_name} changed {member_name} ({user.username}): {what}.",
             target_username=user.username,
-            details=details,
+            details={
+                **details,
+                "what": what,
+                "from_name": f"{snapshot['user_type']} · {snapshot['role']}",
+                "to_name": f"{type_row['name']} · {role_row['name']}",
+                "outcome": "success",
+            },
         )
         user = gis.users.get(username) or user
         try:
@@ -2627,6 +2744,8 @@ def api_member_reassign(username):
 
     lines = []
     failed = []
+    item_failed = []
+    group_failed = []
     moved_any = False
     moved_items = []
     moved_groups = []
@@ -2668,21 +2787,10 @@ def api_member_reassign(username):
         message = " ".join(lines)
     else:
         message = "This member has nothing to reassign."
-    if moved_any:
-        if moved_items:
-            log_activity(
-                "item_reassign",
-                f"Reassigned {len(moved_items)} item{'s' if len(moved_items) != 1 else ''} from {user.username} to {target['username']}.",
-                target_username=target["username"],
-                details={"from": user.username, "to": target["username"], "item_ids": moved_items, "failed": failed},
-            )
-        if moved_groups:
-            log_activity(
-                "group_reassign",
-                f"Reassigned {len(moved_groups)} group{'s' if len(moved_groups) != 1 else ''} from {user.username} to {target['username']}.",
-                target_username=target["username"],
-                details={"from": user.username, "to": target["username"], "group_ids": moved_groups, "failed": failed},
-            )
+    if moved_items or item_failed:
+        log_transfer("item_reassign", "item", moved_items, user, target, item_failed)
+    if moved_groups or group_failed:
+        log_transfer("group_reassign", "group", moved_groups, user, target, group_failed)
     return jsonify({
         "ok": moved_any and not failed,
         "message": message,
@@ -3346,6 +3454,23 @@ def _transfer_extension(gis, extension_id, source_name, target_name):
         _forget_extensions()
         if restored:
             return None, (f"Could not assign the extension. It is still with {source['username']}. {_portal_message(exc)}", 502)
+        log_activity(
+            "extension_transfer",
+            f"{(_actor()['actor_username'] or 'Someone')} removed {ext['name']} from {source['username']}. It could not be assigned to {target['username']}.",
+            target_username=target["username"],
+            details={
+                "what": ext["name"],
+                "extension_id": extension_id,
+                "extension_name": ext["name"],
+                "from": source["username"],
+                "to": target["username"],
+                "from_username": source["username"],
+                "from_name": source.get("full_name") or "",
+                "to_username": target["username"],
+                "to_name": target.get("full_name") or "",
+                "outcome": "partial",
+            },
+        )
         return None, (f"The extension was removed from {source['username']} and could not be assigned to {target['username']}. {_portal_message(exc)}", 502)
     _forget_extensions()
     payload = _extension_users(gis, extension_id)
@@ -3469,15 +3594,22 @@ def api_extension_transfer(extension_id):
         message, status = failure
         return jsonify({"error": message}), status
     extension = (payload or {}).get("extension") or {}
+    source_name = body.get("source") or ""
+    target_name = body.get("target") or ""
+    actor_name = _actor()["actor_username"] or "Someone"
     log_activity(
         "extension_transfer",
-        payload.get("message") or f"Moved extension {extension_id}.",
-        target_username=body.get("target") or "",
+        f"{actor_name} moved {extension.get('name') or extension_id} from {source_name} to {target_name}.",
+        target_username=target_name,
         details={
+            "what": extension.get("name") or extension_id,
             "extension_id": extension_id,
             "extension_name": extension.get("name") or extension_id,
-            "from": body.get("source") or "",
-            "to": body.get("target") or "",
+            "from": source_name,
+            "to": target_name,
+            "from_username": source_name,
+            "to_username": target_name,
+            "outcome": "success",
         },
     )
     return jsonify(payload)
@@ -3497,14 +3629,21 @@ def api_extension_assign(extension_id):
         message, status = failure
         return jsonify({"error": message}), status
     extension = (payload or {}).get("extension") or {}
+    target_name = body.get("username") or ""
+    actor_name = _actor()["actor_username"] or "Someone"
     log_activity(
         "extension_assign",
-        payload.get("message") or f"Assigned extension {extension_id}.",
-        target_username=body.get("username") or "",
+        f"{actor_name} assigned {extension.get('name') or extension_id} to {target_name}.",
+        target_username=target_name,
         details={
+            "what": extension.get("name") or extension_id,
             "extension_id": extension_id,
             "extension_name": extension.get("name") or extension_id,
-            "to": body.get("username") or "",
+            "from": "Available licenses",
+            "to": target_name,
+            "from_name": "Available licenses",
+            "to_username": target_name,
+            "outcome": "success",
         },
     )
     return jsonify(payload)
@@ -3719,14 +3858,22 @@ def api_requests():
         return jsonify({"error": f"Could not send the request email. {exc}"}), 503
     log_activity(
         "admin_request",
-        f"Sent request to admin: {subject}",
+        f"{username} sent a request to the admin: {subject}",
         target_username=username,
         details={
+            "what": subject,
             "category": category,
+            "category_label": category_label,
             "subject": subject,
             "message": message,
             "email": reply_to,
+            "from": username,
+            "from_username": username,
+            "from_name": full_name,
+            "to": sent.get("to") or "",
+            "to_name": sent.get("to") or "Administrator",
             "admin_email": sent.get("to") or "",
+            "outcome": "success",
         },
     )
     return jsonify({
@@ -3769,13 +3916,8 @@ def api_items():
         _forget_owned(owner["username"])
         _forget_owned(target["username"])
         message, category = _move_message("item", moved, failed, target["username"])
-        if moved:
-            log_activity(
-                "item_reassign",
-                f"Reassigned {len(moved)} item{'s' if len(moved) != 1 else ''} from {owner['username']} to {target['username']}.",
-                target_username=target["username"],
-                details={"from": owner["username"], "to": target["username"], "item_ids": moved, "failed": failed},
-            )
+        if moved or failed:
+            log_transfer("item_reassign", "item", moved, owner, target, failed)
         payload = _ownership_response(gis, "items")
         payload["message"] = message
         payload["ok"] = category == "success"
@@ -3816,12 +3958,34 @@ def api_items_rollback():
     else:
         message = "Select at least one item."
         category = "error"
-    if moved:
+    if moved or failed:
+        actor_name = _actor()["actor_username"] or "Someone"
+        phrase = _title_phrase(moved, "item")
+        returned = ", ".join(returned_to)
+        if moved and not failed:
+            summary = f"{actor_name} rolled back {phrase} from {owner['username']} to {returned}."
+            outcome = "success"
+        elif moved:
+            summary = f"{actor_name} rolled back {phrase} from {owner['username']} to {returned}. {len(failed)} failed."
+            outcome = "partial"
+        else:
+            summary = f"{actor_name} could not roll back items from {owner['username']}."
+            outcome = "failed"
         log_activity(
             "item_rollback",
-            message,
-            target_username=", ".join(returned_to),
-            details={"from": owner["username"], "to": returned_to, "item_ids": moved, "failed": failed},
+            summary,
+            target_username=returned,
+            details={
+                "what": phrase or "item rollback failed",
+                "from": owner["username"],
+                "to": returned_to,
+                "from_username": owner["username"],
+                "from_name": owner.get("full_name") or "",
+                "to_username": returned,
+                "items": moved,
+                "failed": failed,
+                "outcome": outcome,
+            },
         )
     payload = _ownership_response(gis, "items")
     payload["message"] = message
@@ -3872,13 +4036,8 @@ def api_groups():
         _forget_owned(owner["username"])
         _forget_owned(target["username"])
         message, category = _move_message("group", moved, failed, target["username"])
-        if moved:
-            log_activity(
-                "group_reassign",
-                f"Reassigned {len(moved)} group{'s' if len(moved) != 1 else ''} from {owner['username']} to {target['username']}.",
-                target_username=target["username"],
-                details={"from": owner["username"], "to": target["username"], "group_ids": moved, "failed": failed},
-            )
+        if moved or failed:
+            log_transfer("group_reassign", "group", moved, owner, target, failed)
         payload = _ownership_response(gis, "groups")
         payload["message"] = message
         payload["ok"] = category == "success"
