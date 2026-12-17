@@ -149,6 +149,9 @@ export type HistoryResult = {
 };
 
 export type LicenseActivityUser = Person & {
+  changes: number;
+  last_change_at: string;
+  activity: string[];
   logins: number;
   last_login_at: string;
 };
@@ -165,5 +168,7 @@ export type LicenseActivityTab = {
 
 export type LicenseActivityResult = {
   days: number;
+  source?: string;
+  matched_portal?: boolean;
   tabs: LicenseActivityTab[];
 };

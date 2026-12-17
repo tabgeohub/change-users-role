@@ -19,6 +19,7 @@ from arcgis.gis import GIS
 
 from history_db import list_activity, login_counts_last_week, record_activity
 from mailer import mail_settings, send_admin_email
+from migration_activity import recent_change_activity
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "upgrade-users-local")
@@ -409,9 +410,7 @@ def keycloak_settings():
     required_role = (os.environ.get("KEYCLOAK_REQUIRED_ROLE") or "").strip()
     admin_role = (os.environ.get("KEYCLOAK_ADMIN_ROLE") or required_role).strip()
     requester_role = (os.environ.get("KEYCLOAK_REQUESTER_ROLE") or "").strip()
-    redirect_uri = (os.environ.get("KEYCLOAK_REDIRECT_URI") or "").strip()
-    if not redirect_uri:
-        redirect_uri = request.url_root.rstrip("/") + "/api/auth/keycloak/callback"
+    redirect_uri = resolve_keycloak_redirect_uri()
     enabled = bool(base and realm and client_id and client_secret)
     realm_root = f"{base}/realms/{urllib.parse.quote(realm)}" if base and realm else ""
     return {
@@ -429,6 +428,58 @@ def keycloak_settings():
         "userinfo_url": f"{realm_root}/protocol/openid-connect/userinfo" if realm_root else "",
         "logout_url": f"{realm_root}/protocol/openid-connect/logout" if realm_root else "",
     }
+
+
+def _configured_redirect_uris():
+    raw = ",".join(
+        value
+        for value in (
+            os.environ.get("KEYCLOAK_REDIRECT_URIS") or "",
+            os.environ.get("KEYCLOAK_REDIRECT_URI") or "",
+        )
+        if value.strip()
+    )
+    uris = []
+    for part in raw.split(","):
+        value = part.strip()
+        if value and value not in uris:
+            uris.append(value)
+    return uris
+
+
+def _request_origin():
+    forwarded_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+    forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip()
+    if forwarded_host:
+        scheme = forwarded_proto or request.scheme or "https"
+        return f"{scheme}://{forwarded_host}".rstrip("/")
+    return request.url_root.rstrip("/")
+
+
+def _same_redirect_host(left, right):
+    parsed_left = urllib.parse.urlparse(left)
+    parsed_right = urllib.parse.urlparse(right)
+    if parsed_left.scheme.lower() != parsed_right.scheme.lower():
+        return False
+    left_host = (parsed_left.hostname or "").lower()
+    right_host = (parsed_right.hostname or "").lower()
+    if left_host in {"localhost", "127.0.0.1"} and right_host in {"localhost", "127.0.0.1"}:
+        return (parsed_left.port or 80) == (parsed_right.port or 80)
+    return parsed_left.netloc.lower() == parsed_right.netloc.lower()
+
+
+def resolve_keycloak_redirect_uri():
+    """Pick the callback URL for this request. Local and deployed hosts can both be listed."""
+    current = _request_origin() + "/api/auth/keycloak/callback"
+    allowed = _configured_redirect_uris()
+    if not allowed:
+        return current
+    for uri in allowed:
+        if uri.rstrip("/") == current.rstrip("/") or _same_redirect_host(uri, current):
+            return uri
+    if len(allowed) == 1:
+        return allowed[0]
+    return current
 
 
 def resolve_app_role(token_roles):
@@ -2198,11 +2249,13 @@ def api_keycloak_login():
     if not settings["admin_role"] and not settings["requester_role"]:
         return jsonify({"error": "Set KEYCLOAK_ADMIN_ROLE and/or KEYCLOAK_REQUESTER_ROLE in .env."}), 503
     state = secrets.token_urlsafe(24)
+    redirect_uri = settings["redirect_uri"]
     session["keycloak_state"] = state
     session["keycloak_portal_url"] = portal_url
+    session["keycloak_redirect_uri"] = redirect_uri
     query = urllib.parse.urlencode({
         "client_id": settings["client_id"],
-        "redirect_uri": settings["redirect_uri"],
+        "redirect_uri": redirect_uri,
         "response_type": "code",
         "scope": "openid profile email",
         "state": state,
@@ -2224,6 +2277,7 @@ def api_keycloak_callback():
     if not code or not state or state != session.get("keycloak_state"):
         return redirect("/?auth_error=" + urllib.parse.quote("Keycloak sign-in failed. Try again."))
     portal_url = session.pop("keycloak_portal_url", None) or ""
+    redirect_uri = session.pop("keycloak_redirect_uri", None) or settings["redirect_uri"]
     session.pop("keycloak_state", None)
     if not portal_url:
         return redirect("/?auth_error=" + urllib.parse.quote("Choose a portal before signing in."))
@@ -2234,7 +2288,7 @@ def api_keycloak_callback():
             {
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": settings["redirect_uri"],
+                "redirect_uri": redirect_uri,
                 "client_id": settings["client_id"],
                 "client_secret": settings["client_secret"],
             },
@@ -3571,14 +3625,10 @@ def api_license_activity():
     except Exception as exc:
         return jsonify({"error": f"Could not load organization members. {exc}"}), 502
     try:
-        logins = login_counts_last_week()
+        activity = recent_change_activity(session.get("portal_url") or "")
     except Exception as exc:
-        return jsonify({"error": f"Could not load sign-in history. {exc}"}), 503
-    login_by_user = {
-        str(row.get("username") or "").lower(): row
-        for row in (logins.get("users") or [])
-        if row.get("username")
-    }
+        return jsonify({"error": f"Could not load item, group, and add-on changes. {exc}"}), 503
+    by_user = activity.get("users") or {}
     tabs = []
     for tab in _LICENSE_ACTIVITY_TABS:
         matched = [person for person in people if _matches_license_tab(person, tab)]
@@ -3587,17 +3637,21 @@ def api_license_activity():
         inactive = []
         for person in matched:
             key = str(person.get("username") or "").lower()
-            login = login_by_user.get(key)
+            record = by_user.get(key)
+            kinds = (record or {}).get("kinds") or []
             row = {
                 **person,
-                "logins": int((login or {}).get("logins") or 0),
-                "last_login_at": (login or {}).get("last_login_at") or "",
+                "changes": int((record or {}).get("changes") or 0),
+                "last_change_at": (record or {}).get("last_change_at") or "",
+                "activity": kinds,
+                "logins": int((record or {}).get("changes") or 0),
+                "last_login_at": (record or {}).get("last_change_at") or "",
             }
-            if login:
+            if record:
                 active.append(row)
             else:
                 inactive.append(row)
-        active.sort(key=lambda item: (-item["logins"], (item.get("full_name") or item["username"]).lower()))
+        active.sort(key=lambda item: (-item["changes"], (item.get("full_name") or item["username"]).lower()))
         tabs.append(
             {
                 "id": tab["id"],
@@ -3609,7 +3663,12 @@ def api_license_activity():
                 "total": len(matched),
             }
         )
-    return jsonify({"days": 7, "tabs": tabs})
+    return jsonify({
+        "days": activity.get("days") or 7,
+        "source": "migration",
+        "matched_portal": bool(activity.get("matched_portal")),
+        "tabs": tabs,
+    })
 
 
 @app.route("/api/requests", methods=["POST"])
