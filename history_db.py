@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 _SCHEMA_READY = False
+_LAST_DB_ERROR = ""
 _INIT_SQL = Path(__file__).resolve().parent / "db" / "init.sql"
 
 DEFAULT_DATABASE_URL = "postgresql://change_users:change_users@127.0.0.1:5435/change_users_role"
@@ -28,9 +30,33 @@ def load_env_file():
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+def _env_file_value(name: str) -> str:
+    env_path = Path(__file__).with_name(".env")
+    if not env_path.exists():
+        return ""
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() == name:
+            return value.strip().strip('"').strip("'")
+    return ""
+
+
 def database_url():
+    """Use the project .env value when it differs from a value cached at startup."""
     load_env_file()
-    return (os.environ.get("DATABASE_URL") or DEFAULT_DATABASE_URL).strip()
+    file_url = _env_file_value("DATABASE_URL")
+    env_url = (os.environ.get("DATABASE_URL") or "").strip()
+    if file_url and file_url != env_url:
+        return file_url
+    return env_url or file_url or DEFAULT_DATABASE_URL
+
+
+def _safe_db_error(exc: Exception) -> str:
+    text = re.sub(r"://[^/\s:]+:[^@/\s]+@", "://", str(exc))
+    return text.strip() or exc.__class__.__name__
 
 
 def _connect():
@@ -53,7 +79,7 @@ def _connection():
 
 
 def ensure_schema():
-    global _SCHEMA_READY
+    global _SCHEMA_READY, _LAST_DB_ERROR
     if _SCHEMA_READY:
         return True
     try:
@@ -81,10 +107,19 @@ def ensure_schema():
                         """
                     )
         _SCHEMA_READY = True
+        _LAST_DB_ERROR = ""
         return True
-    except Exception:
+    except Exception as exc:
+        _LAST_DB_ERROR = _safe_db_error(exc)
         logger.warning("Could not prepare activity history database", exc_info=True)
         return False
+
+
+def _require_schema():
+    if ensure_schema():
+        return
+    detail = _LAST_DB_ERROR or "connection failed"
+    raise RuntimeError(f"Activity history database is not available. {detail}")
 
 
 def record_activity(
@@ -131,8 +166,7 @@ def record_activity(
 
 
 def list_activity(limit: int = 100, offset: int = 0, action: str | None = None, actor_username: str | None = None):
-    if not ensure_schema():
-        raise RuntimeError("Activity history database is not available.")
+    _require_schema()
     limit = max(1, min(int(limit or 100), 500))
     offset = max(0, int(offset or 0))
     clauses = []
@@ -188,8 +222,7 @@ def list_activity(limit: int = 100, offset: int = 0, action: str | None = None, 
 
 def login_counts_last_week(actor_username: str | None = None):
     """Return how many times each user signed in during the last 7 days."""
-    if not ensure_schema():
-        raise RuntimeError("Activity history database is not available.")
+    _require_schema()
     clauses = [
         "action = 'user_login'",
         "created_at >= NOW() - INTERVAL '7 days'",
