@@ -46,14 +46,15 @@ function RequireAuth({ manager, requester, children }: { manager?: boolean; requ
 type NavItem = [string, string, string];
 
 function navigationFor(session: Session) {
+  const license: NavItem = ["/license-activity", "License activity", "licenses"];
   if (session.app_role === "requester") {
     return [
-      { label: "My workspace", items: [["/history", "My activity", "history"], ["/request", "Request", "request"]] as NavItem[] },
+      { label: "My workspace", items: [license, ["/history", "My activity", "history"], ["/request", "Request", "request"]] as NavItem[] },
     ];
   }
   return [
-    { label: "Workspace", items: [["/", "Connection", "connection"], ["/users/many", "Find users", "users"], ["/search/items", "Search items", "items"], ["/search/groups", "Search groups", "groups"]] as NavItem[] },
-    { label: "Administration", items: [["/types", "Roles & user types", "roles"], ["/extensions", "Extensions & licenses", "extensions"], ["/items", "Item ownership", "transfer"], ["/groups", "Group ownership", "transfer"], ["/license-activity", "License activity", "licenses"], ["/history", "History", "history"], ["/request", "Request", "request"]] as NavItem[] },
+    { label: "Workspace", items: [["/", "Connection", "connection"], ["/users/many", "Find users", "users"], license, ["/search/items", "Search items", "items"], ["/search/groups", "Search groups", "groups"]] as NavItem[] },
+    { label: "Administration", items: [["/types", "Roles & user types", "roles"], ["/extensions", "Extensions & licenses", "extensions"], ["/items", "Item ownership", "transfer"], ["/groups", "Group ownership", "transfer"], ["/history", "History", "history"], ["/request", "Request", "request"]] as NavItem[] },
   ];
 }
 
@@ -210,7 +211,7 @@ export function App() {
             <Route path="/extensions" element={<RequireAuth manager><ExtensionsPage /></RequireAuth>} />
             <Route path="/items" element={<RequireAuth manager><OwnershipPage key="items" kind="items" /></RequireAuth>} />
             <Route path="/groups" element={<RequireAuth manager><OwnershipPage key="groups" kind="groups" /></RequireAuth>} />
-            <Route path="/license-activity" element={<RequireAuth manager><LicenseActivityPage /></RequireAuth>} />
+            <Route path="/license-activity" element={<RequireAuth><LicenseActivityPage /></RequireAuth>} />
             <Route path="/history" element={<RequireAuth requester><HistoryPage /></RequireAuth>} />
             <Route path="/request" element={<RequireAuth requester><RequestPage /></RequireAuth>} />
             <Route path="*" element={<Navigate to="/" replace />} />

@@ -3617,7 +3617,7 @@ def _matches_license_tab(person, tab):
 @app.route("/api/license-activity")
 def api_license_activity():
     """Members by license type, split into last-week sign-ins vs everyone else."""
-    gis, error = require_manager()
+    gis, error = require_signed_in_user()
     if error is not None:
         return error
     try:

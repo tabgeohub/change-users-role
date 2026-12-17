@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { useSession } from "../App";
 import { ApiError, getLicenseActivity } from "../api";
 import { Table } from "../Table";
 import type { LicenseActivityTab, LicenseActivityUser } from "../types";
@@ -30,12 +31,14 @@ function UserSection({
   users,
   showActivity,
   resetKey,
+  canOpenMember,
 }: {
   title: string;
   subtitle: string;
   users: LicenseActivityUser[];
   showActivity: boolean;
   resetKey: string;
+  canOpenMember: boolean;
 }) {
   return (
     <div className="mt-6">
@@ -67,9 +70,13 @@ function UserSection({
                   {rows.map((person) => (
                     <tr key={person.username} className="border-t border-slate-100">
                       <td className="py-2 pr-3">
-                        <Link className="text-accent" to={`/users/${encodeURIComponent(person.username)}`}>
-                          {person.full_name || person.username}
-                        </Link>
+                        {canOpenMember ? (
+                          <Link className="text-accent" to={`/users/${encodeURIComponent(person.username)}`}>
+                            {person.full_name || person.username}
+                          </Link>
+                        ) : (
+                          person.full_name || person.username
+                        )}
                       </td>
                       <td className="pr-3 font-mono">{person.username}</td>
                       <td className="pr-3">{person.role || "—"}</td>
@@ -89,6 +96,7 @@ function UserSection({
 }
 
 export function LicenseActivityPage() {
+  const { session } = useSession();
   const [tabs, setTabs] = useState<LicenseActivityTab[]>([]);
   const [matchedPortal, setMatchedPortal] = useState(true);
   const [selectedId, setSelectedId] = useState("professional_plus");
@@ -170,6 +178,7 @@ export function LicenseActivityPage() {
             users={selected.active}
             showActivity
             resetKey={`${selected.id}-active`}
+            canOpenMember={session.can_manage}
           />
           <UserSection
             title="Other members"
@@ -177,6 +186,7 @@ export function LicenseActivityPage() {
             users={selected.inactive}
             showActivity={false}
             resetKey={`${selected.id}-inactive`}
+            canOpenMember={session.can_manage}
           />
         </>
       )}
