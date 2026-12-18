@@ -10,6 +10,7 @@ import { buttonClass, inputClass } from "./Connection";
 import { formatDate } from "../dates";
 import { GroupTitles, sharingLabel } from "../GroupTitles";
 import { Paged } from "./paging";
+import { itemReassignSteps, splitItemsByGroups, stepProgress, type ItemReassignStep } from "./reassignFlow";
 import { PeopleTable, SearchPanel } from "./Users";
 import type { ContentGroup, ContentItem, ItemRecipients, OwnershipResult, Person } from "../types";
 
@@ -39,15 +40,25 @@ function ItemOwnershipPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [confirmMove, setConfirmMove] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [pickKind, setPickKind] = useState<"manager" | "member" | null>(null);
   const [recipients, setRecipients] = useState<ItemRecipients | null>(null);
   const [recipientsLoading, setRecipientsLoading] = useState(false);
   const [mode, setMode] = useState<"transfer" | "rollback">("transfer");
+  const [flowSteps, setFlowSteps] = useState<ItemReassignStep[]>([]);
+  const [flowIndex, setFlowIndex] = useState(0);
+  const [flowMessages, setFlowMessages] = useState<string[]>([]);
   const matches = useMemo(() => people.filter((person) => personMatches(person, q)), [people, q]);
   const showChoices = !!q && !owner;
   const ownerPerson = result?.owner || chosen || people.find((person) => person.username.toLowerCase() === owner.toLowerCase()) || null;
+  const records = (result?.records ?? []) as ContentItem[];
+  const selectedKey = selected.join("|");
+  const groupedSelected = useMemo(
+    () => splitItemsByGroups((result?.records ?? []) as ContentItem[], selectedKey ? selectedKey.split("|") : []).withGroups,
+    [result?.records, selectedKey],
+  );
+  const currentStep = flowSteps[flowIndex] || null;
+  const confirmMove = currentStep !== null && pickKind === null;
 
   useEffect(() => {
     setDraft(q);
@@ -88,15 +99,27 @@ function ItemOwnershipPage() {
     return () => controller.abort();
   }, [owner]);
 
+  const recipientIds = useMemo(() => {
+    if (currentStep?.key === "grouped") return currentStep.ids;
+    return groupedSelected;
+  }, [currentStep, groupedSelected]);
+
   useEffect(() => {
     setPickKind(null);
-    if (!owner || mode !== "transfer" || selected.length === 0) {
+    setFlowSteps([]);
+    setFlowIndex(0);
+    setFlowMessages([]);
+  }, [mode, owner]);
+
+  useEffect(() => {
+    if (!owner || mode !== "transfer" || recipientIds.length === 0) {
       setRecipients(null);
+      setRecipientsLoading(false);
       return;
     }
     const controller = new AbortController();
     setRecipientsLoading(true);
-    getItemRecipients(owner, selected, controller.signal)
+    getItemRecipients(owner, recipientIds, controller.signal)
       .then(setRecipients)
       .catch(() => {
         if (!controller.signal.aborted) setRecipients(null);
@@ -105,7 +128,7 @@ function ItemOwnershipPage() {
         if (!controller.signal.aborted) setRecipientsLoading(false);
       });
     return () => controller.abort();
-  }, [owner, selected, mode]);
+  }, [owner, mode, recipientIds]);
 
   function onSearch(event: FormEvent) {
     event.preventDefault();
@@ -134,34 +157,83 @@ function ItemOwnershipPage() {
       return;
     }
     if (selected.length === 0) return;
-    setConfirmMove(true);
+    const steps = itemReassignSteps(records, selected);
+    if (!steps.length) return;
+    setError("");
+    setNotice("");
+    setFlowMessages([]);
+    setFlowSteps(steps);
+    setFlowIndex(0);
+    setPickKind(null);
+  }
+
+  function askCoRecipient(kind: "manager" | "member") {
+    if (groupedSelected.length === 0) return;
+    const remaining = selected.filter((id) => !groupedSelected.includes(id));
+    const steps: ItemReassignStep[] = [
+      { key: "grouped", ids: groupedSelected, label: `${groupedSelected.length} item${groupedSelected.length === 1 ? "" : "s"} shared to a group` },
+      ...itemReassignSteps(records, remaining),
+    ];
+    setError("");
+    setNotice("");
+    setFlowMessages([]);
+    setFlowSteps(steps);
+    setFlowIndex(0);
+    setPickKind(kind);
+  }
+
+  function finishFlow(messages: string[], failed: boolean) {
+    setFlowSteps([]);
+    setFlowIndex(0);
+    setFlowMessages([]);
+    setPickKind(null);
+    setSelected([]);
+    if (failed) setError(messages.filter(Boolean).join(" ") || "Could not move the selection.");
+    else if (messages.length) setNotice(messages.join(" "));
   }
 
   async function onMove(target: string) {
     const nextOwner = target.trim();
-    if (!owner || !nextOwner || selected.length === 0) return;
+    const step = flowSteps[flowIndex];
+    if (!owner || !nextOwner || !step) return;
     setPending(true);
     setError("");
     setNotice("");
     try {
-      const next = await moveOwnership("items", owner, nextOwner, selected);
+      const next = await moveOwnership("items", owner, nextOwner, step.ids);
       setResult(next);
-      setSelected([]);
-      if (next.ok) setNotice(next.message || "Moved.");
-      else setError(next.message || "Could not move the selection.");
+      const messages = [...flowMessages, next.message || `Moved ${step.label}.`].filter(Boolean);
+      if (!next.ok) {
+        finishFlow(messages, true);
+        return;
+      }
+      const remainingIds = new Set(selected.filter((id) => !step.ids.includes(id)));
+      setSelected([...remainingIds]);
+      if (flowIndex + 1 < flowSteps.length) {
+        setFlowMessages(messages);
+        setFlowIndex(flowIndex + 1);
+        setPickKind(null);
+        return;
+      }
+      finishFlow(messages, false);
     } catch (exc) {
       setError(exc instanceof ApiError ? exc.message : "Could not move the selection.");
+      setFlowSteps([]);
+      setFlowIndex(0);
+      setFlowMessages([]);
+      setPickKind(null);
     } finally {
       setPending(false);
-      setConfirmMove(false);
-      setPickKind(null);
     }
   }
 
-  const records = (result?.records ?? []) as ContentItem[];
   const groupNames = (recipients?.groups || []).map((group) => group.title).join(", ");
-  const canUseCoManager = (recipients?.managers.length || 0) > 0;
-  const canUseCoMember = !canUseCoManager && (recipients?.members.length || 0) > 0;
+  const canUseCoManager = mode === "transfer" && groupedSelected.length > 0 && (recipients?.managers.length || 0) > 0;
+  const canUseCoMember = mode === "transfer" && groupedSelected.length > 0 && !canUseCoManager && (recipients?.members.length || 0) > 0;
+  const stepPrefix = stepProgress(flowIndex, flowSteps.length);
+  const stepUsesGroups = currentStep?.key === "grouped";
+  const dialogManagers = stepUsesGroups ? recipients?.managers : undefined;
+  const dialogMembers = stepUsesGroups ? recipients?.members : undefined;
   const rollbackableSelected = selected.filter((id) => records.some((record) => record.id === id && record.rollback));
   const rollbackTargets = [...new Set(records.filter((record) => rollbackableSelected.includes(record.id)).map((record) => record.rollback?.old_owner).filter(Boolean))] as string[];
 
@@ -308,15 +380,17 @@ function ItemOwnershipPage() {
                     <button type="submit" disabled={pending || selected.length === 0} className={buttonClass}>
                       {pending ? "Moving…" : "Move selected items"}
                     </button>
-                    {selected.length > 0 && recipientsLoading && <p className="self-center text-sm text-slate-500">Checking group membership…</p>}
+                    {selected.length > 0 && groupedSelected.length > 0 && recipientsLoading && (
+                      <p className="self-center text-sm text-slate-500">Checking group membership…</p>
+                    )}
                     {canUseCoManager && (
-                      <button type="button" disabled={pending} onClick={() => setPickKind("manager")} className={buttonClass}>
-                        Move selected items to co-manager
+                      <button type="button" disabled={pending} onClick={() => askCoRecipient("manager")} className={buttonClass}>
+                        Move group-shared items to co-manager
                       </button>
                     )}
                     {canUseCoMember && (
-                      <button type="button" disabled={pending} onClick={() => setPickKind("member")} className={buttonClass}>
-                        Move selected items to co-member
+                      <button type="button" disabled={pending} onClick={() => askCoRecipient("member")} className={buttonClass}>
+                        Move group-shared items to co-member
                       </button>
                     )}
                   </div>
@@ -333,37 +407,57 @@ function ItemOwnershipPage() {
           )}
         </>
       )}
-      {confirmMove && ownerPerson && (
+      {confirmMove && ownerPerson && currentStep && (
         <DestinationDialog
-          title="Move items"
+          title={stepUsesGroups ? "Move group-shared items" : "Move items"}
           dummyUsername={dummyUsername}
           pending={pending}
-          confirmLabel="Move selected items"
-          managers={recipients?.managers}
-          members={recipients?.members}
-          groupNames={groupNames || undefined}
+          confirmLabel={`Move ${currentStep.label}`}
+          managers={dialogManagers}
+          members={dialogMembers}
+          groupNames={stepUsesGroups ? groupNames || undefined : undefined}
           excludeUsername={ownerPerson.username}
           onConfirm={(target) => void onMove(target)}
-          onCancel={() => { if (!pending) setConfirmMove(false); }}
+          onCancel={() => {
+            if (!pending) {
+              setFlowSteps([]);
+              setFlowIndex(0);
+              setFlowMessages([]);
+            }
+          }}
           description={
             <p>
-              Move {selected.length} item{selected.length === 1 ? "" : "s"} from <span className="font-mono">{ownerPerson.username}</span>. Choose the dummy user or a new user.
+              {stepPrefix}
+              Move {currentStep.label} from <span className="font-mono">{ownerPerson.username}</span>
+              {stepUsesGroups
+                ? ". Choose a co-manager, group member, the dummy user, or another user."
+                : ". Choose the dummy user or a new user."}
+              {flowSteps.length > 1 && flowIndex === 0 ? " Items with no group are moved in the next step." : ""}
             </p>
           }
         />
       )}
-      {pickKind && ownerPerson && (
+      {pickKind && ownerPerson && currentStep?.key === "grouped" && (
         <RecipientPickerDialog
           title={pickKind === "manager" ? "Move items to a co-manager" : "Move items to a co-member"}
           people={pickKind === "manager" ? recipients?.managers || [] : recipients?.members || []}
           pending={pending}
           confirmLabel={pickKind === "manager" ? "Move to co-manager" : "Move to co-member"}
           onConfirm={(target) => void onMove(target)}
-          onCancel={() => { if (!pending) setPickKind(null); }}
+          onCancel={() => {
+            if (!pending) {
+              setPickKind(null);
+              setFlowSteps([]);
+              setFlowIndex(0);
+              setFlowMessages([]);
+            }
+          }}
           description={
             <p>
-              Group membership stays the same. Move {selected.length} item{selected.length === 1 ? "" : "s"} from <span className="font-mono">{ownerPerson.username}</span>
+              {stepPrefix}
+              Group membership stays the same. Move {currentStep.label} from <span className="font-mono">{ownerPerson.username}</span>
               {groupNames ? <> in {groupNames}</> : null} to another {pickKind === "manager" ? "manager" : "member"} of the group.
+              {flowSteps.length > 1 ? " Items with no group are moved in the next step." : ""}
             </p>
           }
         />

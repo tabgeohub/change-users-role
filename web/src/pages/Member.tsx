@@ -1,5 +1,5 @@
 import { Table } from "../Table";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, getItemRecipients, getMember, reassignMemberContent, updateMember } from "../api";
 import { useSession } from "../App";
@@ -10,7 +10,12 @@ import { buttonClass, inputClass } from "./Connection";
 import { formatDate } from "../dates";
 import { GroupTitles, sharingLabel } from "../GroupTitles";
 import { Paged } from "./paging";
+import { itemReassignSteps, splitItemsByGroups, stepProgress, type ItemReassignStep } from "./reassignFlow";
 import type { ContentGroup, ContentItem, ItemRecipients, LicenseOption, MemberRecord } from "../types";
+
+type MemberFlowStep =
+  | ItemReassignStep
+  | { key: "groups"; ids: string[]; label: string };
 
 export function MemberPage() {
   const { session } = useSession();
@@ -34,10 +39,12 @@ export function MemberPage() {
   const [selectedItems, setSelectedItems] = useState<string[]>([]);
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [moving, setMoving] = useState(false);
-  const [confirmReassign, setConfirmReassign] = useState(false);
   const [pickKind, setPickKind] = useState<"manager" | "member" | null>(null);
   const [recipients, setRecipients] = useState<ItemRecipients | null>(null);
   const [recipientsLoading, setRecipientsLoading] = useState(false);
+  const [flowSteps, setFlowSteps] = useState<MemberFlowStep[]>([]);
+  const [flowIndex, setFlowIndex] = useState(0);
+  const [flowMessages, setFlowMessages] = useState<string[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,16 +77,35 @@ export function MemberPage() {
     return () => controller.abort();
   }, [username]);
 
+  const selectedItemKey = selectedItems.join("|");
+  const groupedSelected = useMemo(
+    () => splitItemsByGroups(items, selectedItemKey ? selectedItemKey.split("|") : []).withGroups,
+    [items, selectedItemKey],
+  );
+  const currentStep = flowSteps[flowIndex] || null;
+  const confirmReassign = currentStep !== null && pickKind === null;
+  const recipientIds = useMemo(() => {
+    if (currentStep?.key === "grouped") return currentStep.ids;
+    if (currentStep) return [];
+    return groupedSelected;
+  }, [currentStep, groupedSelected]);
+
   useEffect(() => {
     setPickKind(null);
-    if (!username || selectedItems.length === 0 || selectedGroups.length > 0) {
+    setFlowSteps([]);
+    setFlowIndex(0);
+    setFlowMessages([]);
+  }, [username]);
+
+  useEffect(() => {
+    if (!username || recipientIds.length === 0) {
       setRecipients(null);
       setRecipientsLoading(false);
       return;
     }
     const controller = new AbortController();
     setRecipientsLoading(true);
-    getItemRecipients(username, selectedItems, controller.signal)
+    getItemRecipients(username, recipientIds, controller.signal)
       .then(setRecipients)
       .catch(() => {
         if (!controller.signal.aborted) setRecipients(null);
@@ -88,7 +114,7 @@ export function MemberPage() {
         if (!controller.signal.aborted) setRecipientsLoading(false);
       });
     return () => controller.abort();
-  }, [username, selectedItems, selectedGroups]);
+  }, [username, recipientIds]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -140,14 +166,29 @@ export function MemberPage() {
     ...(selectedItems.length ? ["items"] as const : []),
     ...(selectedGroups.length ? ["groups"] as const : []),
   ];
-  const itemsOnly = selectedItems.length > 0 && selectedGroups.length === 0;
   const groupNames = (recipients?.groups || []).map((group) => group.title).join(", ");
-  const canUseCoManager = itemsOnly && (recipients?.managers.length || 0) > 0;
-  const canUseCoMember = itemsOnly && !canUseCoManager && (recipients?.members.length || 0) > 0;
+  const canUseCoManager = groupedSelected.length > 0 && selectedGroups.length === 0 && (recipients?.managers.length || 0) > 0;
+  const canUseCoMember = groupedSelected.length > 0 && selectedGroups.length === 0 && !canUseCoManager && (recipients?.members.length || 0) > 0;
+  const stepPrefix = stepProgress(flowIndex, flowSteps.length);
+  const stepUsesGroups = currentStep?.key === "grouped";
+  const dialogManagers = stepUsesGroups ? recipients?.managers : undefined;
+  const dialogMembers = stepUsesGroups ? recipients?.members : undefined;
 
   function toggleId(kind: "items" | "groups", id: string) {
     const setSelected = kind === "items" ? setSelectedItems : setSelectedGroups;
     setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  }
+
+  function buildFlow(itemIds: string[], groupIds: string[]): MemberFlowStep[] {
+    const steps: MemberFlowStep[] = [...itemReassignSteps(items, itemIds)];
+    if (groupIds.length) {
+      steps.push({
+        key: "groups",
+        ids: groupIds,
+        label: `${groupIds.length} group${groupIds.length === 1 ? "" : "s"}`,
+      });
+    }
+    return steps;
   }
 
   function askReassign() {
@@ -155,35 +196,89 @@ export function MemberPage() {
       setError("Select at least one item or group.");
       return;
     }
+    const steps = buildFlow(selectedItems, selectedGroups);
+    if (!steps.length) {
+      setError("Select at least one item or group.");
+      return;
+    }
     setError("");
-    setConfirmReassign(true);
+    setNotice("");
+    setFlowMessages([]);
+    setFlowSteps(steps);
+    setFlowIndex(0);
+    setPickKind(null);
+  }
+
+  function askCoRecipient(kind: "manager" | "member") {
+    if (groupedSelected.length === 0 || selectedGroups.length > 0) return;
+    const remainingItems = selectedItems.filter((id) => !groupedSelected.includes(id));
+    const steps = buildFlow([...groupedSelected, ...remainingItems], []);
+    // Keep grouped step first even if remainingItems rebuild also places it first.
+    const ordered = [
+      { key: "grouped" as const, ids: groupedSelected, label: `${groupedSelected.length} item${groupedSelected.length === 1 ? "" : "s"} shared to a group` },
+      ...itemReassignSteps(items, remainingItems),
+    ];
+    setError("");
+    setNotice("");
+    setFlowMessages([]);
+    setFlowSteps(ordered.length ? ordered : steps);
+    setFlowIndex(0);
+    setPickKind(kind);
+  }
+
+  function finishFlow(messages: string[], failed: boolean) {
+    setFlowSteps([]);
+    setFlowIndex(0);
+    setFlowMessages([]);
+    setPickKind(null);
+    setSelectedItems([]);
+    setSelectedGroups([]);
+    if (failed) setError(messages.filter(Boolean).join(" ") || "Could not reassign them.");
+    else if (messages.length) setNotice(messages.join(" "));
   }
 
   async function onReassign(target: string) {
     const nextOwner = target.trim();
-    if (!nextOwner || moveKinds.length === 0) return;
+    const step = flowSteps[flowIndex];
+    if (!nextOwner || !step) return;
     setMoving(true);
     setError("");
     setNotice("");
     try {
-      const result = await reassignMemberContent(username, nextOwner, moveKinds, {
-        item_ids: selectedItems,
-        group_ids: selectedGroups,
+      const kinds: ("items" | "groups")[] = step.key === "groups" ? ["groups"] : ["items"];
+      const result = await reassignMemberContent(username, nextOwner, kinds, {
+        item_ids: step.key === "groups" ? [] : step.ids,
+        group_ids: step.key === "groups" ? step.ids : [],
       });
       setItemCount(result.item_count);
       setGroupCount(result.group_count);
       setItems(result.items || []);
       setGroups(result.groups || []);
-      setSelectedItems([]);
-      setSelectedGroups([]);
-      if (result.ok) setNotice(result.message);
-      else setError(result.message || "Could not reassign them.");
+      const messages = [...flowMessages, result.message || `Reassigned ${step.label}.`].filter(Boolean);
+      if (!result.ok) {
+        finishFlow(messages, true);
+        return;
+      }
+      if (step.key === "groups") {
+        setSelectedGroups((current) => current.filter((id) => !step.ids.includes(id)));
+      } else {
+        setSelectedItems((current) => current.filter((id) => !step.ids.includes(id)));
+      }
+      if (flowIndex + 1 < flowSteps.length) {
+        setFlowMessages(messages);
+        setFlowIndex(flowIndex + 1);
+        setPickKind(null);
+        return;
+      }
+      finishFlow(messages, false);
     } catch (exc) {
       setError(exc instanceof ApiError ? exc.message : "Could not reassign them.");
+      setFlowSteps([]);
+      setFlowIndex(0);
+      setFlowMessages([]);
+      setPickKind(null);
     } finally {
       setMoving(false);
-      setConfirmReassign(false);
-      setPickKind(null);
     }
   }
 
@@ -267,15 +362,17 @@ export function MemberPage() {
               <button type="button" disabled={moving || moveKinds.length === 0} onClick={askReassign} className={buttonClass}>
                 {moving ? "Reassigning…" : reassignLabel(moveKinds.length ? moveKinds : reassign)}
               </button>
-              {itemsOnly && recipientsLoading && <p className="self-center text-sm text-slate-500">Checking group membership…</p>}
+              {groupedSelected.length > 0 && selectedGroups.length === 0 && recipientsLoading && (
+                <p className="self-center text-sm text-slate-500">Checking group membership…</p>
+              )}
               {canUseCoManager && (
-                <button type="button" disabled={moving} onClick={() => setPickKind("manager")} className={buttonClass}>
-                  Reassign selected items to co-manager
+                <button type="button" disabled={moving} onClick={() => askCoRecipient("manager")} className={buttonClass}>
+                  Reassign group-shared items to co-manager
                 </button>
               )}
               {canUseCoMember && (
-                <button type="button" disabled={moving} onClick={() => setPickKind("member")} className={buttonClass}>
-                  Reassign selected items to co-member
+                <button type="button" disabled={moving} onClick={() => askCoRecipient("member")} className={buttonClass}>
+                  Reassign group-shared items to co-member
                 </button>
               )}
             </div>
@@ -393,52 +490,64 @@ export function MemberPage() {
               </div>
           </div>
       </section>
-      {confirmReassign && (
+      {confirmReassign && currentStep && (
         <DestinationDialog
-          title="Reassign to another user"
+          title={stepUsesGroups ? "Reassign group-shared items" : currentStep.key === "groups" ? "Reassign groups" : "Reassign items"}
           dummyUsername={dummyUsername}
           pending={moving}
-          confirmLabel={reassignLabel(moveKinds)}
-          managers={itemsOnly ? recipients?.managers : undefined}
-          members={itemsOnly ? recipients?.members : undefined}
-          groupNames={groupNames || undefined}
+          confirmLabel={`Reassign ${currentStep.label}`}
+          managers={dialogManagers}
+          members={dialogMembers}
+          groupNames={stepUsesGroups ? groupNames || undefined : undefined}
           excludeUsername={member.username}
           onConfirm={(target) => void onReassign(target)}
-          onCancel={() => { if (!moving) setConfirmReassign(false); }}
+          onCancel={() => {
+            if (!moving) {
+              setFlowSteps([]);
+              setFlowIndex(0);
+              setFlowMessages([]);
+            }
+          }}
           description={
             <p>
-              Reassign {reassignSummary(moveKinds, selectedItems.length, selectedGroups.length)} from <span className="font-mono">{member.username}</span>. Choose the dummy user or a new user.
+              {stepPrefix}
+              Reassign {currentStep.label} from <span className="font-mono">{member.username}</span>
+              {stepUsesGroups
+                ? ". Choose a co-manager, group member, the dummy user, or another user."
+                : ". Choose the dummy user or a new user."}
+              {flowSteps.length > 1 && flowIndex === 0 ? " The rest of the selection is handled in the next step." : ""}
             </p>
           }
         />
       )}
-      {pickKind && member && (
+      {pickKind && member && currentStep?.key === "grouped" && (
         <RecipientPickerDialog
           title={pickKind === "manager" ? "Reassign items to a co-manager" : "Reassign items to a co-member"}
           people={pickKind === "manager" ? recipients?.managers || [] : recipients?.members || []}
           pending={moving}
           confirmLabel={pickKind === "manager" ? "Reassign to co-manager" : "Reassign to co-member"}
           onConfirm={(target) => void onReassign(target)}
-          onCancel={() => { if (!moving) setPickKind(null); }}
+          onCancel={() => {
+            if (!moving) {
+              setPickKind(null);
+              setFlowSteps([]);
+              setFlowIndex(0);
+              setFlowMessages([]);
+            }
+          }}
           description={
             <p>
-              Group membership stays the same. Reassign {selectedItems.length} item{selectedItems.length === 1 ? "" : "s"} from <span className="font-mono">{member.username}</span>
+              {stepPrefix}
+              Group membership stays the same. Reassign {currentStep.label} from <span className="font-mono">{member.username}</span>
               {groupNames ? <> in {groupNames}</> : null} to another {pickKind === "manager" ? "manager" : "member"} of the group
               {pickKind === "manager" ? ". The current owner is also a co-manager" : ""}.
+              {flowSteps.length > 1 ? " Items with no group are reassigned in the next step." : ""}
             </p>
           }
         />
       )}
     </>
   );
-}
-
-function reassignSummary(kinds: ("items" | "groups")[], itemCount: number, groupCount: number) {
-  const parts: string[] = [];
-  if (kinds.includes("items")) parts.push(`${itemCount} item${itemCount === 1 ? "" : "s"}`);
-  if (kinds.includes("groups")) parts.push(`${groupCount} group${groupCount === 1 ? "" : "s"}`);
-  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
-  return parts[0] || "them";
 }
 
 function reassignLabel(kinds: ("items" | "groups")[]) {
