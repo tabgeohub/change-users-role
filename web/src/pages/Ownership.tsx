@@ -295,7 +295,7 @@ function ItemOwnershipPage() {
               <p className="mt-2 text-slate-600">
                 {mode === "rollback"
                   ? "Rollback uses the folder name {old owner}_{old folder}_{date} to return items to the original member."
-                  : "Items this member owns. Select items to move to another owner."}
+                  : "Items this member owns. Select items to move to another owner. If an item is in a folder, the new owner gets a folder named {old owner}_{folder}_{date}."}
               </p>
               <div className="mt-4 flex gap-2" role="tablist" aria-label="Ownership action">
                 {(["transfer", "rollback"] as const).map((tab) => (

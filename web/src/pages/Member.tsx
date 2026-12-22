@@ -402,7 +402,7 @@ export function MemberPage() {
             </div>
               <div id="member-items-panel" role="tabpanel" aria-labelledby="member-items-tab" tabIndex={0} hidden={contentTab !== "items"} className="mt-4 min-w-0">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm text-slate-500">{reassign.includes("items") ? "These items must be reassigned before applying the selected user type or role." : "Items currently owned by this member."}</p>
+                  <p className="text-sm text-slate-500">{reassign.includes("items") ? "These items must be reassigned before applying the selected user type or role." : "Items currently owned by this member."} If an item is in a folder, the new owner gets a folder named {"{old owner}_{folder}_{date}"}.</p>
                   <ExportButtons filename={`${member.username}-items`} columns={itemColumns} rows={items} />
                 </div>
                 {items.length === 0 && <p className="empty-state">This member has no items to reassign.</p>}

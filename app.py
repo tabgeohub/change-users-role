@@ -38,15 +38,26 @@ _DIST = Path(__file__).resolve().parent / "web" / "dist"
 
 BUILTIN_ROLES = {
     "org_admin": "Administrator",
+    "org_facilitator": "Facilitator",
     "org_publisher": "Publisher",
     "org_user": "User",
+    "iAAAAAAAAAAAAAAA": "Viewer",
+    "iBBBBBBBBBBBBBBB": "Data Editor",
 }
 
 BUILTIN_ROLE_DESCRIPTIONS = {
     "org_admin": "Manages the organization, members, content, and settings.",
+    "org_facilitator": "Creates and publishes content, and manages members in groups.",
     "org_publisher": "Creates and publishes content, and can manage groups.",
     "org_user": "Uses maps and apps shared with the organization, and can create content when the user type allows it.",
+    "iAAAAAAAAAAAAAAA": "Views content shared with the member. Cannot create or own items.",
+    "iBBBBBBBBBBBBBBB": "Edits features in layers that are shared with the member.",
 }
+
+# portals/self/roles omits these default roles. Viewer and Data Editor are
+# included by that listing on current portals, and are added only if missing.
+_ALWAYS_DEFAULT_ROLES = ("org_admin", "org_publisher", "org_user")
+_OPTIONAL_DEFAULT_ROLES = ("org_facilitator", "iAAAAAAAAAAAAAAA", "iBBBBBBBBBBBBBBB")
 
 VIEWER_TYPE_IDS = {"viewerut", "basicut"}
 
@@ -725,6 +736,10 @@ def _privilege_codes(role):
         raw = role.privileges
     except Exception:
         return None
+    return _normalize_privileges(raw)
+
+
+def _normalize_privileges(raw):
     if isinstance(raw, dict):
         raw = raw.get("privileges") or []
     if isinstance(raw, str):
@@ -732,6 +747,113 @@ def _privilege_codes(role):
     if raw is None:
         return []
     return _unique(code for code in raw if isinstance(code, str))
+
+
+def _portal_role_records(gis):
+    """Every role from portals/self/roles, following every page."""
+    start = 1
+    seen_starts = set()
+    rows = []
+    seen_ids = set()
+    while isinstance(start, int) and start > 0 and start not in seen_starts:
+        seen_starts.add(start)
+        page = gis._con.post(
+            "portals/self/roles",
+            {"f": "json", "start": start, "num": 100},
+        )
+        if not isinstance(page, dict) or page.get("error"):
+            detail = page.get("error") if isinstance(page, dict) else page
+            message = detail.get("message") if isinstance(detail, dict) else detail
+            raise RuntimeError(message or "Could not list organization roles.")
+        for role in page.get("roles") or []:
+            if not isinstance(role, dict):
+                continue
+            role_id = str(role.get("id") or "").strip()
+            if not role_id or role_id in seen_ids:
+                continue
+            seen_ids.add(role_id)
+            rows.append(role)
+        try:
+            start = int(page.get("nextStart", -1))
+        except (TypeError, ValueError):
+            break
+    return rows
+
+
+def _role_privileges_from_portal(gis, role_id):
+    try:
+        response = gis._con.post(
+            f"portals/self/roles/{role_id}/privileges",
+            {"f": "json"},
+        )
+    except Exception:
+        return None
+    if not isinstance(response, dict) or response.get("error"):
+        return None
+    if "privileges" not in response:
+        return None
+    return _normalize_privileges(response.get("privileges"))
+
+
+def _portal_roles(gis, assigned_roles=None):
+    """Portal roles plus the default roles the roles listing leaves out."""
+    assigned_roles = assigned_roles or {}
+    records = []
+    seen = set()
+    try:
+        listed = _portal_role_records(gis)
+    except Exception:
+        app.logger.warning("Could not list portal roles", exc_info=True)
+        listed = []
+    for role in listed:
+        role_id = str(role.get("id") or "").strip()
+        if not role_id or role_id in seen:
+            continue
+        seen.add(role_id)
+        records.append(
+            {
+                "id": role_id,
+                "name": (role.get("name") or BUILTIN_ROLES.get(role_id) or role_id).strip(),
+                "description": (role.get("description") or "").strip(),
+            }
+        )
+    for role_id in _ALWAYS_DEFAULT_ROLES:
+        if role_id in seen:
+            continue
+        seen.add(role_id)
+        records.append(
+            {
+                "id": role_id,
+                "name": BUILTIN_ROLES[role_id],
+                "description": BUILTIN_ROLE_DESCRIPTIONS.get(role_id, ""),
+            }
+        )
+    for role_id in _OPTIONAL_DEFAULT_ROLES:
+        if role_id in seen:
+            continue
+        privileges = _role_privileges_from_portal(gis, role_id)
+        if privileges is None and not assigned_roles.get(role_id):
+            continue
+        seen.add(role_id)
+        records.append(
+            {
+                "id": role_id,
+                "name": BUILTIN_ROLES.get(role_id, role_id),
+                "description": BUILTIN_ROLE_DESCRIPTIONS.get(role_id, ""),
+            }
+        )
+    for role_id in assigned_roles:
+        if not role_id or role_id in seen:
+            continue
+        seen.add(role_id)
+        records.append(
+            {
+                "id": role_id,
+                "name": BUILTIN_ROLES.get(role_id, role_id),
+                "description": BUILTIN_ROLE_DESCRIPTIONS.get(role_id, ""),
+            }
+        )
+    return records
 
 
 def _type_limits(type_id, included_apps):
@@ -825,16 +947,11 @@ def license_inventory(gis, detailed=True):
     assigned_roles = _count_map(gis, "role")
     roles = []
     seen_roles = set()
-    try:
-        role_objects = list(gis.users.roles.all())
-    except Exception:
-        role_objects = []
+    role_records = _portal_roles(gis, assigned_roles)
     privilege_lists = {}
     if detailed:
-        for role in role_objects:
-            role_id = getattr(role, "role_id", None)
-            if role_id:
-                privilege_lists[role_id] = _privilege_codes(role)
+        for role in role_records:
+            privilege_lists[role["id"]] = _role_privileges_from_portal(gis, role["id"])
     admin_codes = privilege_lists.get("org_admin") if detailed else []
     if detailed and not admin_codes:
         admin_codes = _unique(
@@ -878,35 +995,19 @@ def license_inventory(gis, detailed=True):
             "privilege_codes": list(codes or []),
         }
 
-    for role in role_objects:
-        role_id = getattr(role, "role_id", None)
-        role_name = getattr(role, "name", None)
-        if not role_id or not role_name:
+    for role in role_records:
+        role_id = role["id"]
+        if role_id in seen_roles:
             continue
         seen_roles.add(role_id)
-        try:
-            description = (getattr(role, "description", None) or "").strip()
-        except Exception:
-            description = ""
         roles.append(
             role_row(
                 role_id,
-                role_name,
-                description or BUILTIN_ROLE_DESCRIPTIONS.get(role_id, ""),
+                role["name"],
+                role["description"] or BUILTIN_ROLE_DESCRIPTIONS.get(role_id, ""),
                 assigned_roles.get(role_id, 0),
             )
         )
-    if not role_objects:
-        for role_id, name in BUILTIN_ROLES.items():
-            if role_id in seen_roles:
-                continue
-            roles.append(
-                role_row(role_id, name, BUILTIN_ROLE_DESCRIPTIONS.get(role_id, ""), assigned_roles.get(role_id, 0))
-            )
-    for role_id, used in assigned_roles.items():
-        if role_id in seen_roles or role_id in BUILTIN_ROLES:
-            continue
-        roles.append(role_row(role_id, role_id, "", used))
     roles.sort(key=lambda item: item["name"].lower())
     result = (user_types, roles)
     _inventory_cache[key] = (time.monotonic(), result)
@@ -1728,11 +1829,13 @@ def list_owned_items(gis, username):
         seen = set()
         try:
             folders = []
+            root_items = []
             for index, page in enumerate(_content_pages(gis, username)):
                 if index == 0:
                     folders = [folder for folder in (page.get("folders") or []) if isinstance(folder, dict)]
-                for item in page.get("items") or []:
-                    _add_item(rows, seen, item, "Root")
+                root_items.extend(item for item in (page.get("items") or []) if isinstance(item, dict))
+            # Folder items first. Some portals also return them on the root listing,
+            # and the first label wins.
             for folder in folders:
                 folder_id = folder.get("id")
                 if not folder_id:
@@ -1741,6 +1844,8 @@ def list_owned_items(gis, username):
                 for page in _content_pages(gis, username, folder_id):
                     for item in page.get("items") or []:
                         _add_item(rows, seen, item, folder_name)
+            for item in root_items:
+                _add_item(rows, seen, item, "Root")
         except Exception:
             app.logger.warning("Content paging failed for %s", username, exc_info=True)
             if not rows:
@@ -1748,7 +1853,9 @@ def list_owned_items(gis, username):
                     found = gis.content.search(query=_owner_query(username), max_items=10000) or []
                 except Exception:
                     found = []
+                folder_titles = {folder["id"]: folder["title"] for folder in _user_folders(gis, username)}
                 for item in found:
+                    folder_id = getattr(item, "ownerFolder", None) or ""
                     _add_item(
                         rows,
                         seen,
@@ -1760,7 +1867,7 @@ def list_owned_items(gis, username):
                             "modified": getattr(item, "modified", None),
                             "access": getattr(item, "access", None),
                         },
-                        "Root",
+                        folder_titles.get(folder_id) or "Root",
                     )
         _attach_shared_groups(gis, rows)
         rows.sort(key=lambda row: (row["title"] or "").lower())
@@ -1818,30 +1925,68 @@ def _move_message(kind, moved, failed, target):
 
 
 def _user_folders(gis, username):
+    folders = []
+    seen = set()
     try:
-        page = gis._portal._contents_page(username, None, 1, 1)
+        for page in _content_pages(gis, username):
+            for folder in page.get("folders") or []:
+                if not isinstance(folder, dict):
+                    continue
+                folder_id = folder.get("id")
+                title = folder.get("title") or folder.get("name") or ""
+                if folder_id and title and folder_id not in seen:
+                    seen.add(folder_id)
+                    folders.append({"id": folder_id, "title": title})
+            break
     except Exception:
         return []
-    if not isinstance(page, dict):
-        return []
-    folders = []
-    for folder in page.get("folders") or []:
-        if not isinstance(folder, dict):
-            continue
-        folder_id = folder.get("id")
-        title = folder.get("title") or folder.get("name") or ""
-        if folder_id and title:
-            folders.append({"id": folder_id, "title": title})
     return folders
 
 
 _MIGRATION_FOLDER = re.compile(r"^(?P<rest>.+)_(?P<date>20\d{2}-\d{2}-\d{2})$")
 
 
+def _folder_token(value, fallback):
+    text = re.sub(r'[\\/:*?"<>|]+', "-", str(value or "")).strip(" ._")
+    return text or fallback
+
+
 def _migration_folder_title(old_owner, old_folder):
-    owner = re.sub(r"[\\/]+", "-", str(old_owner or "owner")).strip() or "owner"
-    folder = re.sub(r"[\\/]+", "-", str(old_folder or "Folder")).strip() or "Folder"
+    owner = _folder_token(old_owner, "owner")
+    folder = _folder_token(old_folder, "Folder")
     return f"{owner}_{folder}_{date.today().isoformat()}"
+
+
+def _folder_containing_item(gis, username, item_id, folders=None):
+    """Return the folder that currently holds this item, or None for the root folder."""
+    for folder in folders if folders is not None else _user_folders(gis, username):
+        try:
+            for page in _content_pages(gis, username, folder["id"]):
+                for item in page.get("items") or []:
+                    if isinstance(item, dict) and item.get("id") == item_id:
+                        return folder
+        except Exception:
+            app.logger.warning("Could not read folder %s for %s", folder.get("id"), username, exc_info=True)
+    return None
+
+
+def _source_folder(gis, item, owner, listed_folder, folders):
+    folder_id = str(getattr(item, "ownerFolder", None) or "").strip()
+    if folder_id:
+        match = next((folder for folder in folders if folder["id"] == folder_id), None)
+        if match:
+            return match
+    title = (listed_folder or "").strip()
+    if title and title != "Root":
+        match = next((folder for folder in folders if folder["title"].casefold() == title.casefold()), None)
+        if match:
+            return match
+    found = _folder_containing_item(gis, owner, getattr(item, "id", None) or "", folders)
+    if found:
+        return found
+    if title and title != "Root":
+        return {"id": "", "title": title}
+    return None
 
 
 def parse_migration_folder(title, usernames):
@@ -1891,24 +2036,66 @@ def _ensure_user_folder(gis, username, title):
         f"content/users/{username}/createFolder",
         {"f": "json", "title": title},
     )
-    if isinstance(response, dict) and response.get("success") is True:
-        created = response.get("folder") if isinstance(response.get("folder"), dict) else {}
-        folder_id = created.get("id")
-        folder_title = created.get("title") or title
-        if folder_id:
-            return {"id": folder_id, "title": folder_title}
+    created = {}
+    if isinstance(response, dict):
+        if isinstance(response.get("folder"), dict):
+            created = response["folder"]
+        elif response.get("id"):
+            created = response
+    folder_id = created.get("id")
+    folder_title = created.get("title") or title
+    if folder_id:
+        return {"id": folder_id, "title": folder_title}
     for folder in _user_folders(gis, username):
         if folder["title"].casefold() == wanted:
             return folder
-    raise RuntimeError(f"Could not create folder {title} for {username}.")
+    detail = ""
+    if isinstance(response, dict) and response.get("error"):
+        error = response["error"]
+        detail = error.get("message") if isinstance(error, dict) else str(error)
+    raise RuntimeError(detail or f"Could not create folder {title} for {username}.")
 
 
-def _move_item_to_folder(gis, username, item_id, folder_id):
-    response = gis._con.post(
-        f"content/users/{username}/items/{item_id}/move",
-        {"f": "json", "folder": folder_id},
-    )
-    return isinstance(response, dict) and response.get("success") is True
+def _item_move_paths(username, item_id, current_folder_id):
+    paths = []
+    if current_folder_id:
+        paths.append(f"content/users/{username}/{current_folder_id}/items/{item_id}/move")
+    paths.append(f"content/users/{username}/items/{item_id}/move")
+    return paths
+
+
+def _move_item_to_folder(gis, username, item_id, folder_id, current_folder_id=None):
+    if not folder_id:
+        return False
+    current = current_folder_id
+    if current is None:
+        found = _folder_containing_item(gis, username, item_id)
+        current = found["id"] if found else ""
+    if current == folder_id:
+        return True
+    for path in _item_move_paths(username, item_id, current):
+        response = gis._con.post(path, {"f": "json", "folder": folder_id})
+        if isinstance(response, dict) and response.get("success") is True:
+            return True
+    return False
+
+
+def _reassign_item(gis, owner, item_id, target, target_folder_title, source_folder_id):
+    payload = {
+        "f": "json",
+        "targetUsername": target,
+        "targetFolderName": target_folder_title or "/",
+    }
+    paths = []
+    if source_folder_id:
+        paths.append(f"content/users/{owner}/{source_folder_id}/items/{item_id}/reassign")
+    paths.append(f"content/users/{owner}/items/{item_id}/reassign")
+    last = None
+    for path in paths:
+        last = gis._con.post(path, payload)
+        if isinstance(last, dict) and last.get("success") is True:
+            return True, last
+    return False, last
 
 
 def reassign_items(gis, item_ids, target, owner):
@@ -1916,6 +2103,7 @@ def reassign_items(gis, item_ids, target, owner):
     failed = []
     owned = {row["id"]: row for row in list_owned_items(gis, owner)}
     dest_folders = {}
+    owner_folders = {}
     for item_id in item_ids:
         title = item_id
         try:
@@ -1927,28 +2115,46 @@ def reassign_items(gis, item_ids, target, owner):
             item_owner = getattr(item, "owner", None) or owner
             group_ids = [group["id"] for group in _item_groups(gis, item_id)]
             access = getattr(item, "access", None) or "private"
-            source_folder = (owned.get(item_id) or {}).get("folder") or "Root"
-            dest_folder = None
-            if source_folder and source_folder != "Root":
-                dest_title = dest_folders.get(source_folder)
-                if dest_title is None:
-                    dest_title = _ensure_user_folder(gis, target, _migration_folder_title(item_owner, source_folder))
-                    dest_folders[source_folder] = dest_title
-                dest_folder = dest_title
-            # Reassign from the owner's root content path. Including the folder id
-            # in that path makes ArcGIS reject the move with a 403.
-            payload = {"f": "json", "targetUsername": target, "targetFolderName": dest_folder["title"] if dest_folder else "/"}
-            response = gis._con.post(
-                f"content/users/{item_owner}/items/{item_id}/reassign",
-                payload,
+            if item_owner not in owner_folders:
+                owner_folders[item_owner] = _user_folders(gis, item_owner)
+            source = _source_folder(
+                gis,
+                item,
+                item_owner,
+                (owned.get(item_id) or {}).get("folder") or "Root",
+                owner_folders[item_owner],
             )
-            if isinstance(response, dict) and response.get("success") is True:
-                if dest_folder:
-                    _move_item_to_folder(gis, target, item_id, dest_folder["id"])
+            dest_folder = None
+            if source and source.get("title") and source["title"] != "Root":
+                source_title = source["title"]
+                dest_folder = dest_folders.get(source_title)
+                if dest_folder is None:
+                    dest_folder = _ensure_user_folder(
+                        gis,
+                        target,
+                        _migration_folder_title(item_owner, source_title),
+                    )
+                    dest_folders[source_title] = dest_folder
+            ok, response = _reassign_item(
+                gis,
+                item_owner,
+                item_id,
+                target,
+                dest_folder["title"] if dest_folder else "/",
+                source.get("id") if source else "",
+            )
+            if ok:
+                if dest_folder and not _move_item_to_folder(gis, target, item_id, dest_folder["id"]):
+                    failed.append(f"{title}: moved to {target}, but not into {dest_folder['title']}")
+                    continue
                 _keep_item_groups(gis, item_id, target, group_ids, access)
                 moved.append(title)
             else:
-                failed.append(title)
+                detail = ""
+                if isinstance(response, dict) and response.get("error"):
+                    error = response["error"]
+                    detail = error.get("message") if isinstance(error, dict) else str(error)
+                failed.append(f"{title}: {detail}" if detail else title)
         except Exception as exc:
             failed.append(f"{title}: {exc}")
     return moved, failed
@@ -1991,12 +2197,19 @@ def rollback_items(gis, item_ids, owner):
             item_owner = getattr(item, "owner", None) or owner
             group_ids = [group["id"] for group in _item_groups(gis, item_id)]
             access = getattr(item, "access", None) or "private"
-            response = gis._con.post(
-                f"content/users/{item_owner}/items/{item_id}/reassign",
-                {"f": "json", "targetUsername": target_name, "targetFolderName": dest_folder["title"]},
+            source = _source_folder(gis, item, item_owner, row.get("folder") or "Root", _user_folders(gis, item_owner))
+            ok, _response = _reassign_item(
+                gis,
+                item_owner,
+                item_id,
+                target_name,
+                dest_folder["title"],
+                source.get("id") if source else "",
             )
-            if isinstance(response, dict) and response.get("success") is True:
-                _move_item_to_folder(gis, target_name, item_id, dest_folder["id"])
+            if ok:
+                if not _move_item_to_folder(gis, target_name, item_id, dest_folder["id"]):
+                    failed.append(f"{title}: returned to {target_name}, but not into {dest_folder['title']}")
+                    continue
                 _keep_item_groups(gis, item_id, target_name, group_ids, access)
                 moved.append(title)
                 returned_to.add(target_name)
@@ -2045,9 +2258,9 @@ def account_summary(gis):
         pass
     role_name = BUILTIN_ROLES.get(str(role_id), str(role_id) or "—")
     try:
-        for role in gis.users.roles.all():
-            if getattr(role, "role_id", None) == role_id:
-                role_name = role.name or role_name
+        for role in _portal_roles(gis):
+            if role["id"] == role_id:
+                role_name = role["name"] or role_name
                 break
     except Exception:
         pass
