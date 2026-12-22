@@ -2064,6 +2064,20 @@ def _item_move_paths(username, item_id, current_folder_id):
     return paths
 
 
+def _move_item_to_root(gis, username, item_id, current_folder_id=None):
+    current = current_folder_id
+    if current is None:
+        found = _folder_containing_item(gis, username, item_id)
+        current = found["id"] if found else ""
+    if not current:
+        return True
+    for path in _item_move_paths(username, item_id, current):
+        response = gis._con.post(path, {"f": "json", "folder": "/"})
+        if isinstance(response, dict) and response.get("success") is True:
+            return True
+    return False
+
+
 def _move_item_to_folder(gis, username, item_id, folder_id, current_folder_id=None):
     if not folder_id:
         return False
@@ -2124,27 +2138,27 @@ def reassign_items(gis, item_ids, target, owner):
                 (owned.get(item_id) or {}).get("folder") or "Root",
                 owner_folders[item_owner],
             )
-            dest_folder = None
-            if source and source.get("title") and source["title"] != "Root":
-                source_title = source["title"]
-                dest_folder = dest_folders.get(source_title)
-                if dest_folder is None:
-                    dest_folder = _ensure_user_folder(
-                        gis,
-                        target,
-                        _migration_folder_title(item_owner, source_title),
-                    )
-                    dest_folders[source_title] = dest_folder
+            source_title = (source or {}).get("title") or "Root"
+            if not source_title or source_title == "Root":
+                source_title = "Root"
+            dest_folder = dest_folders.get(source_title)
+            if dest_folder is None:
+                dest_folder = _ensure_user_folder(
+                    gis,
+                    target,
+                    _migration_folder_title(item_owner, source_title),
+                )
+                dest_folders[source_title] = dest_folder
             ok, response = _reassign_item(
                 gis,
                 item_owner,
                 item_id,
                 target,
-                dest_folder["title"] if dest_folder else "/",
+                dest_folder["title"],
                 source.get("id") if source else "",
             )
             if ok:
-                if dest_folder and not _move_item_to_folder(gis, target, item_id, dest_folder["id"]):
+                if not _move_item_to_folder(gis, target, item_id, dest_folder["id"]):
                     failed.append(f"{title}: moved to {target}, but not into {dest_folder['title']}")
                     continue
                 _keep_item_groups(gis, item_id, target, group_ids, access)
@@ -2184,11 +2198,15 @@ def rollback_items(gis, item_ids, owner):
                 failed.append(f"{title}: no member named {target}")
                 continue
             target_name = member["username"]
-            key = (target_name.lower(), parsed["old_folder"].casefold())
-            dest_folder = dest_folders.get(key)
-            if dest_folder is None:
-                dest_folder = _ensure_user_folder(gis, target_name, parsed["old_folder"])
-                dest_folders[key] = dest_folder
+            old_folder = parsed["old_folder"]
+            to_root = old_folder.casefold() == "root"
+            dest_folder = None
+            if not to_root:
+                key = (target_name.lower(), old_folder.casefold())
+                dest_folder = dest_folders.get(key)
+                if dest_folder is None:
+                    dest_folder = _ensure_user_folder(gis, target_name, old_folder)
+                    dest_folders[key] = dest_folder
             item = gis.content.get(item_id)
             if item is None:
                 failed.append(f"{item_id}: item was not found")
@@ -2203,12 +2221,18 @@ def rollback_items(gis, item_ids, owner):
                 item_owner,
                 item_id,
                 target_name,
-                dest_folder["title"],
+                dest_folder["title"] if dest_folder else "/",
                 source.get("id") if source else "",
             )
             if ok:
-                if not _move_item_to_folder(gis, target_name, item_id, dest_folder["id"]):
-                    failed.append(f"{title}: returned to {target_name}, but not into {dest_folder['title']}")
+                placed = (
+                    _move_item_to_root(gis, target_name, item_id)
+                    if to_root
+                    else _move_item_to_folder(gis, target_name, item_id, dest_folder["id"])
+                )
+                if not placed:
+                    where = "Root" if to_root else dest_folder["title"]
+                    failed.append(f"{title}: returned to {target_name}, but not into {where}")
                     continue
                 _keep_item_groups(gis, item_id, target_name, group_ids, access)
                 moved.append(title)
