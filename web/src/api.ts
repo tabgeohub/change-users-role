@@ -62,7 +62,7 @@ export const emptySession: Session = {
   email: "",
   people_ready: false,
   people_count: 0,
-  dummy_username: "dummy",
+  dummy_username: "",
   keycloak_enabled: false,
   admin_email_configured: false,
 };

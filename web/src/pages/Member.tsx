@@ -19,7 +19,7 @@ type MemberFlowStep =
 
 export function MemberPage() {
   const { session } = useSession();
-  const dummyUsername = session.dummy_username || "dummy";
+  const dummyUsername = session.dummy_username || "";
   const { username = "" } = useParams();
   const [member, setMember] = useState<MemberRecord | null>(null);
   const [userTypes, setUserTypes] = useState<LicenseOption[]>([]);

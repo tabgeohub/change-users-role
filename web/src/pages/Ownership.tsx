@@ -28,7 +28,7 @@ export function OwnershipPage({ kind }: { kind: "items" | "groups" }) {
 
 function ItemOwnershipPage() {
   const { session, people, peopleLoading, peopleError } = useSession();
-  const dummyUsername = session.dummy_username || "dummy";
+  const dummyUsername = session.dummy_username || "";
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const owner = params.get("owner") ?? "";

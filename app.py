@@ -409,7 +409,7 @@ def connect(url, username, password):
 
 def dummy_username():
     load_env_file()
-    return os.environ.get("ARCGIS_DUMMY_USERNAME", "dummy").strip()
+    return os.environ.get("ARCGIS_DUMMY_USERNAME", "").strip()
 
 
 def keycloak_settings():
