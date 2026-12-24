@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
@@ -19,7 +19,6 @@ from arcgis.gis import GIS
 
 from history_db import list_activity, login_counts_last_week, record_activity
 from mailer import mail_settings, send_admin_email
-from migration_activity import recent_change_activity
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "upgrade-users-local")
@@ -1237,8 +1236,8 @@ def _org_user_pages(gis):
 
 
 def _hydrate_member_row(gis, row):
-    """Fill missing license type and role from the full user record when a listing omits them."""
-    if row.get("userLicenseTypeId") and (row.get("roleId") or row.get("role")):
+    """Fill missing license type, role, and last sign-in from the full user record."""
+    if row.get("userLicenseTypeId") and (row.get("roleId") or row.get("role")) and "lastLogin" in row:
         return row
     username = str(row.get("username") or "").strip()
     if not username:
@@ -1250,13 +1249,17 @@ def _hydrate_member_row(gis, row):
     if user is None:
         return row
     enriched = dict(row)
-    for field in ("id", "fullName", "userLicenseTypeId", "roleId", "role"):
+    for field in ("id", "fullName", "userLicenseTypeId", "roleId", "role", "lastLogin"):
         value = getattr(user, field, None)
         if value is None and hasattr(user, "get"):
             try:
                 value = user.get(field)
             except Exception:
                 value = None
+        if field == "lastLogin":
+            if value is not None and "lastLogin" not in enriched:
+                enriched[field] = value
+            continue
         if value and not enriched.get(field):
             enriched[field] = value
     return enriched
@@ -1285,7 +1288,22 @@ def _person_from_dict(record, type_names, role_names):
         "user_type": type_names.get(type_id) or FALLBACK_USER_TYPES.get(type_id, type_id or "—"),
         "role_id": role_id,
         "role": role_names.get(role_id) or BUILTIN_ROLES.get(role_id, role_id or "—"),
+        "last_login": _login_millis(record.get("lastLogin")),
     }
+
+
+def _login_millis(value):
+    """Portal lastLogin is milliseconds. -1 and 0 mean the member has never signed in."""
+    millis = _item_millis(value)
+    if millis is None or millis <= 0:
+        return None
+    return millis
+
+
+def _login_iso(millis):
+    if not millis:
+        return ""
+    return datetime.fromtimestamp(millis / 1000, tz=timezone.utc).isoformat()
 
 
 def _person_matches(person, text):
@@ -1473,7 +1491,9 @@ def _load_org_people(gis):
     incomplete = [
         row for row in rows
         if isinstance(row, dict) and row.get("username") and (
-            not row.get("userLicenseTypeId") or not (row.get("roleId") or row.get("role"))
+            not row.get("userLicenseTypeId")
+            or not (row.get("roleId") or row.get("role"))
+            or "lastLogin" not in row
         )
     ]
     if incomplete:
@@ -3992,7 +4012,7 @@ def _matches_license_tab(person, tab):
 
 @app.route("/api/license-activity")
 def api_license_activity():
-    """Members by license type, split into last-week sign-ins vs everyone else."""
+    """Members by license type, split by portal sign-in in the last 7 days."""
     gis, error = require_signed_in_user()
     if error is not None:
         return error
@@ -4000,11 +4020,8 @@ def api_license_activity():
         people = org_people(gis)
     except Exception as exc:
         return jsonify({"error": f"Could not load organization members. {exc}"}), 502
-    try:
-        activity = recent_change_activity(session.get("portal_url") or "")
-    except Exception as exc:
-        return jsonify({"error": f"Could not load item, group, and add-on changes. {exc}"}), 503
-    by_user = activity.get("users") or {}
+    days = 7
+    cutoff = int(time.time() * 1000) - days * 24 * 60 * 60 * 1000
     tabs = []
     for tab in _LICENSE_ACTIVITY_TABS:
         matched = [person for person in people if _matches_license_tab(person, tab)]
@@ -4012,22 +4029,16 @@ def api_license_activity():
         active = []
         inactive = []
         for person in matched:
-            key = str(person.get("username") or "").lower()
-            record = by_user.get(key)
-            kinds = (record or {}).get("kinds") or []
+            last_login = person.get("last_login")
             row = {
                 **person,
-                "changes": int((record or {}).get("changes") or 0),
-                "last_change_at": (record or {}).get("last_change_at") or "",
-                "activity": kinds,
-                "logins": int((record or {}).get("changes") or 0),
-                "last_login_at": (record or {}).get("last_change_at") or "",
+                "last_login_at": _login_iso(last_login),
             }
-            if record:
+            if last_login and last_login >= cutoff:
                 active.append(row)
             else:
                 inactive.append(row)
-        active.sort(key=lambda item: (-item["changes"], (item.get("full_name") or item["username"]).lower()))
+        active.sort(key=lambda item: (-(item.get("last_login") or 0), (item.get("full_name") or item["username"]).lower()))
         tabs.append(
             {
                 "id": tab["id"],
@@ -4040,9 +4051,8 @@ def api_license_activity():
             }
         )
     return jsonify({
-        "days": activity.get("days") or 7,
-        "source": "migration",
-        "matched_portal": bool(activity.get("matched_portal")),
+        "days": days,
+        "source": "portal",
         "tabs": tabs,
     })
 
