@@ -20,23 +20,16 @@ function formatWhen(value: string) {
   });
 }
 
-function activityLabel(kinds: string[]) {
-  if (!kinds.length) return "—";
-  return kinds.map((kind) => kind === "add-ons" ? "add-ons" : kind).join(", ");
-}
-
 function UserSection({
   title,
   subtitle,
   users,
-  showActivity,
   resetKey,
   canOpenMember,
 }: {
   title: string;
   subtitle: string;
   users: LicenseActivityUser[];
-  showActivity: boolean;
   resetKey: string;
   canOpenMember: boolean;
 }) {
@@ -61,9 +54,7 @@ function UserSection({
                     <th className="py-2 pr-3">Name</th>
                     <th className="pr-3">Username</th>
                     <th className="pr-3">Role</th>
-                    {showActivity && <th className="pr-3">Changes</th>}
-                    {showActivity && <th className="pr-3">Activity</th>}
-                    {showActivity && <th>Last change</th>}
+                    <th>Last sign-in</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -80,9 +71,7 @@ function UserSection({
                       </td>
                       <td className="pr-3 font-mono">{person.username}</td>
                       <td className="pr-3">{person.role || "—"}</td>
-                      {showActivity && <td className="pr-3 font-semibold">{person.changes}</td>}
-                      {showActivity && <td className="pr-3">{activityLabel(person.activity || [])}</td>}
-                      {showActivity && <td>{formatWhen(person.last_change_at)}</td>}
+                      <td>{formatWhen(person.last_login_at)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -98,7 +87,6 @@ function UserSection({
 export function LicenseActivityPage() {
   const { session } = useSession();
   const [tabs, setTabs] = useState<LicenseActivityTab[]>([]);
-  const [matchedPortal, setMatchedPortal] = useState(true);
   const [selectedId, setSelectedId] = useState("professional_plus");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -110,7 +98,6 @@ export function LicenseActivityPage() {
     getLicenseActivity(controller.signal)
       .then((result) => {
         setTabs(result.tabs || []);
-        setMatchedPortal(result.matched_portal !== false);
         setSelectedId((current) => {
           if (result.tabs?.some((tab) => tab.id === current)) return current;
           return result.tabs?.[0]?.id || "professional_plus";
@@ -134,13 +121,8 @@ export function LicenseActivityPage() {
     <section className="panel">
       <h2 className="text-xl font-semibold">License activity</h2>
       <p className="mt-2 text-slate-500">
-        Professional Plus, Professional, and Creator members, split by item, group, and add-on changes from the last 7 days.
+        Professional Plus, Professional, and Creator members, split by portal sign-in in the last 7 days.
       </p>
-      {!loading && !matchedPortal && (
-        <p className="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          This portal has no collected organization yet, so the lists use changes from every organization in the migration database.
-        </p>
-      )}
       <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="License types">
         {tabs.map((tab) => (
           <button
@@ -168,23 +150,21 @@ export function LicenseActivityPage() {
         <>
           <div className="mt-4 flex flex-wrap items-start justify-between gap-3">
             <p className="text-sm text-slate-500">
-              {selected.label}: {selected.active_count} with changes · {selected.inactive_count} other
+              {selected.label}: {selected.active_count} signed in · {selected.inactive_count} other
             </p>
             <DowngradeAction tab={selected} />
           </div>
           <UserSection
-            title="Changes in the last 7 days"
-            subtitle="Members who changed items, groups, or add-ons in the last 7 days."
+            title="Signed in during the last 7 days"
+            subtitle="Members who signed in to the portal in the last 7 days."
             users={selected.active}
-            showActivity
             resetKey={`${selected.id}-active`}
             canOpenMember={session.can_manage}
           />
           <UserSection
             title="Other members"
-            subtitle="Members with this user type and no item, group, or add-on changes in the last 7 days."
+            subtitle="Members with this user type who have not signed in during the last 7 days."
             users={selected.inactive}
-            showActivity={false}
             resetKey={`${selected.id}-inactive`}
             canOpenMember={session.can_manage}
           />
@@ -203,7 +183,7 @@ function DowngradeAction({ tab }: { tab: LicenseActivityTab }) {
           Downgrade inactive to Creator
         </button>
         <p className="mt-2 text-xs text-slate-500">
-          Will change {inactiveCount} {tab.label} member{inactiveCount === 1 ? "" : "s"} with no recent item, group, or add-on changes to Creator. Disabled for now.
+          Will change {inactiveCount} {tab.label} member{inactiveCount === 1 ? "" : "s"} with no portal sign-in in the last 7 days to Creator. Disabled for now.
         </p>
       </div>
     );
